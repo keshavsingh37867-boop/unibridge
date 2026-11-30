@@ -21,19 +21,60 @@ struct UniBridgeApp: App {
         WindowGroup("UniBridge") {
             ContentView(state: appState)
         }
-        .defaultSize(width: 1220, height: 760)
+        .defaultSize(width: 1320, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Folder in Left Pane") {
-                    appState.promptNewFolder(in: .left)
+                Button("New Folder in Active Pane") {
+                    appState.promptNewFolder(in: appState.activePane)
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(appState.endpoint(for: appState.activePane)?.isReadOnly != false)
 
-                Button("New Folder in Right Pane") {
-                    appState.promptNewFolder(in: .right)
+                Button("New Folder in Opposite Pane") {
+                    appState.promptNewFolder(in: appState.activePane.other)
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(appState.endpoint(for: .right) == nil || appState.endpoint(for: .right)?.isReadOnly == true)
+                .disabled(appState.endpoint(for: appState.activePane.other)?.isReadOnly != false)
+            }
+
+            CommandGroup(after: .pasteboard) {
+                Button("Select All in Active Pane") {
+                    appState.selectAll(in: appState.activePane)
+                }
+                .keyboardShortcut("a", modifiers: .command)
+
+                Button("Deselect All") {
+                    appState.clearSelection(appState.activePane)
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+
+            CommandMenu("View") {
+                Button(appState.showInspector ? "Hide File Inspector" : "Show File Inspector") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        appState.showInspector.toggle()
+                    }
+                }
+                .keyboardShortcut("i", modifiers: .command)
+
+                Divider()
+
+                Button("List View") {
+                    appState.setViewMode(.list, in: appState.activePane)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Grid View") {
+                    appState.setViewMode(.grid, in: appState.activePane)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Divider()
+
+                Button(appState.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files") {
+                    appState.toggleShowHidden()
+                }
+                .keyboardShortcut(".", modifiers: [.command, .shift])
             }
 
             CommandMenu("Devices") {

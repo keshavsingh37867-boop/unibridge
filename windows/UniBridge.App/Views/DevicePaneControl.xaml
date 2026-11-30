@@ -2,17 +2,19 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              AllowDrop="True"
+             PreviewMouseDown="Root_PreviewMouseDown"
              DragOver="Root_DragOver"
              DragLeave="Root_DragLeave"
              Drop="Root_Drop">
     <Border x:Name="PaneCard"
             Background="{StaticResource BgSurfaceBrush}"
-            BorderBrush="{StaticResource BorderSubtleBrush}"
-            BorderThickness="1"
+            BorderBrush="{Binding PaneBorderColor}"
+            BorderThickness="{Binding PaneBorderThicknessValue}"
             CornerRadius="10"
             ClipToBounds="True">
         <Grid>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -25,7 +27,7 @@
                     Background="{StaticResource BgElevatedBrush}"
                     BorderBrush="{StaticResource BorderSubtleBrush}"
                     BorderThickness="0,0,0,1"
-                    Padding="12,10">
+                    Padding="12,9">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -35,6 +37,8 @@
                     <Grid Grid.Row="0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -107,19 +111,98 @@
                             </ComboBox.ItemTemplate>
                         </ComboBox>
 
-                        <Button Grid.Column="1"
+                        <Border Grid.Column="1"
+                                Visibility="{Binding IsActivePane, Converter={StaticResource BoolToVis}}"
+                                Background="#1E3A5F"
+                                BorderBrush="{Binding PaneAccentColor}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="6,2"
+                                Margin="6,0,0,0"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="ACTIVE"
+                                       FontSize="9"
+                                       FontWeight="Bold"
+                                       Foreground="{Binding PaneAccentColor}" />
+                        </Border>
+
+                        <!-- List / Grid Switcher -->
+                        <Border Grid.Column="2"
+                                Background="{StaticResource BgBaseBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="2"
+                                Margin="6,0,0,0"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Command="{Binding SetListViewCommand}" ToolTip="List View" Cursor="Hand" Padding="6,4">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent" />
+                                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                            <Setter Property="BorderThickness" Value="0" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsListView}" Value="True">
+                                                    <Setter Property="Background" Value="#1E3A5F" />
+                                                    <Setter Property="Foreground" Value="{StaticResource AccentBlueBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8FD;" FontSize="12" />
+                                </Button>
+
+                                <Button Command="{Binding SetGridViewCommand}" ToolTip="Grid View with Thumbnails" Cursor="Hand" Padding="6,4">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent" />
+                                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                            <Setter Property="BorderThickness" Value="0" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsGridView}" Value="True">
+                                                    <Setter Property="Background" Value="#1E3A5F" />
+                                                    <Setter Property="Foreground" Value="{StaticResource AccentBlueBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xF0E2;" FontSize="12" />
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <Button Grid.Column="3"
                                 Content="Folder..."
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 ToolTip="Pin any Windows folder as a quick target"
-                                Margin="8,0,0,0"
+                                Margin="6,0,0,0"
                                 Click="PickFolder_Click" />
 
-                        <Button Grid.Column="2"
+                        <Button Grid.Column="4"
                                 Content="Eject"
                                 Style="{StaticResource DangerButtonStyle}"
                                 Visibility="{Binding CanEject, Converter={StaticResource BoolToVis}}"
                                 ToolTip="Safely eject USB pendrive"
-                                Margin="8,0,0,0"
+                                Margin="6,0,0,0"
                                 Click="EjectDrive_Click" />
                     </Grid>
 
@@ -187,7 +270,7 @@
                     Background="{StaticResource BgSurfaceBrush}"
                     BorderBrush="{StaticResource BorderSubtleBrush}"
                     BorderThickness="0,0,0,1"
-                    Padding="10,8">
+                    Padding="10,7">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -218,7 +301,7 @@
                             </Button>
                             <Button Style="{StaticResource SecondaryButtonStyle}"
                                     Command="{Binding UpCommand}"
-                                    ToolTip="Up to parent folder"
+                                    ToolTip="Up to parent folder (Backspace)"
                                     Padding="8,4">
                                 <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74A;" />
                             </Button>
@@ -278,7 +361,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" Margin="0,8,0,0">
+                    <Grid Grid.Row="1" Margin="0,7,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -289,7 +372,7 @@
                             <TextBox x:Name="SearchBox"
                                      Style="{StaticResource DarkTextBoxStyle}"
                                      Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                                     Padding="26,5,8,5" />
+                                     Padding="26,5,24,5" />
                             <TextBlock FontFamily="Segoe MDL2 Assets"
                                        Text="&#xE721;"
                                        Foreground="{StaticResource TextSecondaryBrush}"
@@ -312,6 +395,25 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
+                            <Button Command="{Binding ClearSearchCommand}"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,6,0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Cursor="Hand">
+                                <Button.Style>
+                                    <Style TargetType="Button">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
+                            </Button>
                         </Grid>
 
                         <ComboBox Grid.Column="1"
@@ -320,7 +422,7 @@
                                   SelectedValue="{Binding SortField, Mode=TwoWay}"
                                   SelectedValuePath="Field"
                                   DisplayMemberPath="DisplayName"
-                                  MinWidth="105"
+                                  MinWidth="100"
                                   Margin="8,0,4,0" />
 
                         <Button Grid.Column="2"
@@ -333,9 +435,82 @@
                 </Grid>
             </Border>
 
-            <!-- 4. File Browser List / Attention / Empty / Loading States -->
-            <Grid Grid.Row="3">
+            <!-- 4. One-Click Category Filter Chips -->
+            <Border Grid.Row="3"
+                    Background="#12171E"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="10,5">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding CategoryChips}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Cursor="Hand"
+                                        Margin="0,0,6,0"
+                                        Tag="{Binding}"
+                                        Click="CategoryChip_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="ChipBd"
+                                                    Background="{StaticResource BgElevatedBrush}"
+                                                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="12"
+                                                    Padding="8,3">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock FontFamily="Segoe MDL2 Assets"
+                                                               Text="{Binding IconGlyph}"
+                                                               FontSize="11"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                                               VerticalAlignment="Center"
+                                                               Margin="0,0,5,0"
+                                                               x:Name="ChipIcon" />
+                                                    <TextBlock Text="{Binding Title}"
+                                                               FontSize="11"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               VerticalAlignment="Center"
+                                                               x:Name="ChipTitle" />
+                                                    <TextBlock Text="{Binding CountText}"
+                                                               FontSize="10"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                                               Visibility="{Binding ShowCount, Converter={StaticResource BoolToVis}}"
+                                                               VerticalAlignment="Center"
+                                                               Margin="5,0,0,0"
+                                                               x:Name="ChipCount" />
+                                                </StackPanel>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                    <Setter TargetName="ChipBd" Property="Background" Value="{StaticResource AccentBlueBrush}" />
+                                                    <Setter TargetName="ChipBd" Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
+                                                    <Setter TargetName="ChipIcon" Property="Foreground" Value="White" />
+                                                    <Setter TargetName="ChipTitle" Property="Foreground" Value="White" />
+                                                    <Setter TargetName="ChipCount" Property="Foreground" Value="#DBEAFE" />
+                                                </DataTrigger>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ChipBd" Property="Opacity" Value="0.9" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Border>
+
+            <!-- 5. File Browser List & Grid / Selection Action Bar / Overlays -->
+            <Grid Grid.Row="4">
+                <!-- LIST MODE -->
                 <ListView x:Name="FileListView"
+                          Visibility="{Binding IsListView, Converter={StaticResource BoolToVis}}"
                           Background="Transparent"
                           BorderThickness="0"
                           Foreground="{StaticResource TextPrimaryBrush}"
@@ -345,12 +520,15 @@
                           VirtualizingPanel.VirtualizationMode="Recycling"
                           SelectionChanged="FileListView_SelectionChanged"
                           MouseDoubleClick="FileListView_MouseDoubleClick"
-                          PreviewMouseLeftButtonDown="FileListView_PreviewMouseLeftButtonDown"
-                          MouseMove="FileListView_MouseMove">
+                          PreviewMouseLeftButtonDown="FileView_PreviewMouseLeftButtonDown"
+                          MouseMove="FileView_MouseMove">
                     <ListView.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="Copy to Other Pane" Click="CopyToOther_Click" />
                             <MenuItem Header="Move to Other Pane" Click="MoveToOther_Click" />
+                            <Separator />
+                            <MenuItem Header="Quick Preview / Inspector" Click="InspectSelected_Click" />
+                            <MenuItem Header="Copy Full Path" Click="CopyPath_Click" />
                             <Separator />
                             <MenuItem Header="New Folder..." Click="NewFolder_Click" />
                             <MenuItem Header="Rename..." Click="Rename_Click" />
@@ -370,7 +548,9 @@
                                     <ControlTemplate TargetType="ListViewItem">
                                         <Border x:Name="RowBg"
                                                 Background="{TemplateBinding Background}"
-                                                CornerRadius="4"
+                                                BorderBrush="Transparent"
+                                                BorderThickness="1"
+                                                CornerRadius="5"
                                                 Margin="4,1"
                                                 Padding="{TemplateBinding Padding}">
                                             <GridViewRowPresenter VerticalAlignment="Center" />
@@ -381,6 +561,11 @@
                                             </Trigger>
                                             <Trigger Property="IsSelected" Value="True">
                                                 <Setter TargetName="RowBg" Property="Background" Value="#1E3A5F" />
+                                                <Setter TargetName="RowBg" Property="BorderBrush" Value="#3B82F6" />
+                                            </Trigger>
+                                            <Trigger Property="Tag" Value="DropTarget">
+                                                <Setter TargetName="RowBg" Property="Background" Value="#2A3B82F6" />
+                                                <Setter TargetName="RowBg" Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -402,24 +587,43 @@
                                     <Setter Property="FontSize" Value="12" />
                                 </Style>
                             </GridView.ColumnHeaderContainerStyle>
-                            <GridViewColumn Header="Name" Width="280">
+                            <GridViewColumn Header="Name" Width="255">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock FontFamily="Segoe MDL2 Assets"
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0"
+                                                       FontFamily="Segoe MDL2 Assets"
                                                        Text="{Binding IconGlyph}"
                                                        Foreground="{Binding IconColor}"
                                                        FontSize="15"
                                                        VerticalAlignment="Center"
                                                        Margin="0,0,8,0" />
-                                            <TextBlock Text="{Binding Name}"
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Name}"
                                                        TextTrimming="CharacterEllipsis"
                                                        VerticalAlignment="Center" />
-                                        </StackPanel>
+                                            <Border Grid.Column="2"
+                                                    Visibility="{Binding HasExtensionBadge, Converter={StaticResource BoolToVis}}"
+                                                    Background="#26303D"
+                                                    CornerRadius="3"
+                                                    Padding="5,1"
+                                                    Margin="6,0,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding ExtensionBadge}"
+                                                           FontSize="9"
+                                                           FontWeight="Bold"
+                                                           Foreground="{StaticResource TextSecondaryBrush}" />
+                                            </Border>
+                                        </Grid>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="Size" Width="85">
+                            <GridViewColumn Header="Size" Width="80">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding DisplaySize}"
@@ -429,7 +633,7 @@
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="Modified" Width="130">
+                            <GridViewColumn Header="Modified" Width="122">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding DisplayDate}"
@@ -438,12 +642,26 @@
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="Kind" Width="85">
+                            <GridViewColumn Header="Actions" Width="64">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding KindDescription}"
-                                                   Foreground="{StaticResource TextSecondaryBrush}"
-                                                   FontSize="12" />
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                                    Padding="5,2"
+                                                    Margin="0,0,4,0"
+                                                    Tag="{Binding}"
+                                                    ToolTip="Inspect / Preview"
+                                                    Click="RowInspect_Click">
+                                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE890;" FontSize="11" />
+                                            </Button>
+                                            <Button Style="{StaticResource PrimaryButtonStyle}"
+                                                    Padding="5,2"
+                                                    Tag="{Binding}"
+                                                    ToolTip="Copy directly to other pane"
+                                                    Click="RowQuickCopy_Click">
+                                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72A;" FontSize="11" />
+                                            </Button>
+                                        </StackPanel>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
@@ -451,11 +669,195 @@
                     </ListView.View>
                 </ListView>
 
+                <!-- GRID MODE -->
+                <ListView x:Name="FileGridView"
+                          Visibility="{Binding IsGridView, Converter={StaticResource BoolToVis}}"
+                          Background="Transparent"
+                          BorderThickness="0"
+                          Foreground="{StaticResource TextPrimaryBrush}"
+                          ItemsSource="{Binding VisibleEntries}"
+                          SelectionMode="Extended"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          SelectionChanged="FileGridView_SelectionChanged"
+                          MouseDoubleClick="FileGridView_MouseDoubleClick"
+                          PreviewMouseLeftButtonDown="FileView_PreviewMouseLeftButtonDown"
+                          MouseMove="FileView_MouseMove">
+                    <ListView.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Copy to Other Pane" Click="CopyToOther_Click" />
+                            <MenuItem Header="Move to Other Pane" Click="MoveToOther_Click" />
+                            <Separator />
+                            <MenuItem Header="Quick Preview / Inspector" Click="InspectSelected_Click" />
+                            <MenuItem Header="Copy Full Path" Click="CopyPath_Click" />
+                            <Separator />
+                            <MenuItem Header="New Folder..." Click="NewFolder_Click" />
+                            <MenuItem Header="Rename..." Click="Rename_Click" />
+                            <MenuItem Header="Delete..." Click="Delete_Click" />
+                            <Separator />
+                            <MenuItem Header="Open / Launch" Click="OpenSelected_Click" />
+                        </ContextMenu>
+                    </ListView.ContextMenu>
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" Margin="8" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Margin" Value="4" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListViewItem">
+                                        <Border x:Name="CardBg"
+                                                Width="122"
+                                                Height="134"
+                                                Background="{StaticResource BgElevatedBrush}"
+                                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="8">
+                                            <ContentPresenter />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="CardBg" Property="Background" Value="{StaticResource BgHoverBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="CardBg" Property="Background" Value="#1E3A5F" />
+                                                <Setter TargetName="CardBg" Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="Tag" Value="DropTarget">
+                                                <Setter TargetName="CardBg" Property="Background" Value="#2A3B82F6" />
+                                                <Setter TargetName="CardBg" Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
+                                                <Setter TargetName="CardBg" Property="BorderThickness" Value="2" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="68" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Border Grid.Row="0"
+                                        Background="{StaticResource BgBaseBrush}"
+                                        CornerRadius="6"
+                                        ClipToBounds="True">
+                                    <Grid>
+                                        <TextBlock FontFamily="Segoe MDL2 Assets"
+                                                   Text="{Binding IconGlyph}"
+                                                   Foreground="{Binding IconColor}"
+                                                   FontSize="30"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                        <Image Source="{Binding Thumbnail}"
+                                               Stretch="UniformToFill"
+                                               Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}" />
+                                        <Button HorizontalAlignment="Right"
+                                                VerticalAlignment="Top"
+                                                Margin="3"
+                                                Padding="4,2"
+                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                ToolTip="Copy directly to other pane"
+                                                Tag="{Binding}"
+                                                Click="RowQuickCopy_Click">
+                                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72A;" FontSize="9" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding Name}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           Margin="0,5,0,2" />
+
+                                <TextBlock Grid.Row="2"
+                                           Text="{Binding ShortSizeLabel}"
+                                           FontSize="10"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+
+                <!-- Floating Selection Action Bar -->
+                <Border VerticalAlignment="Bottom"
+                        HorizontalAlignment="Center"
+                        Margin="12"
+                        Padding="10,7"
+                        Background="#E6161B22"
+                        BorderBrush="{Binding PaneAccentColor}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding SelectionBarText}"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,10,0" />
+                        <Button Content="Copy ➔"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                Padding="8,4"
+                                Margin="0,0,5,0"
+                                Click="CopyToOther_Click" />
+                        <Button Content="Move"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="8,4"
+                                Margin="0,0,5,0"
+                                Click="MoveToOther_Click" />
+                        <Button ToolTip="Inspect Selection (Space)"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="7,4"
+                                Margin="0,0,5,0"
+                                Click="InspectSelected_Click">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE890;" FontSize="12" />
+                        </Button>
+                        <Button ToolTip="Rename (F2)"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Visibility="{Binding IsSingleSelection, Converter={StaticResource BoolToVis}}"
+                                IsEnabled="{Binding CanModifyFilesystem}"
+                                Padding="7,4"
+                                Margin="0,0,5,0"
+                                Click="Rename_Click">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70F;" FontSize="12" />
+                        </Button>
+                        <Button ToolTip="Delete (Del)"
+                                Style="{StaticResource DangerButtonStyle}"
+                                IsEnabled="{Binding CanModifyFilesystem}"
+                                Padding="7,4"
+                                Margin="0,0,5,0"
+                                Click="Delete_Click">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="12" />
+                        </Button>
+                        <Button ToolTip="Clear Selection (Esc)"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="6,4"
+                                Click="ClearSelection_Click">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="10" />
+                        </Button>
+                    </StackPanel>
+                </Border>
+
                 <!-- Empty State -->
                 <StackPanel HorizontalAlignment="Center"
                             VerticalAlignment="Center"
-                            Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}"
-                            IsHitTestVisible="False">
+                            Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVis}}">
                     <TextBlock FontFamily="Segoe MDL2 Assets"
                                Text="&#xE8B7;"
                                FontSize="36"
@@ -465,15 +867,21 @@
                     <TextBlock Text="{Binding EmptyStateText}"
                                Foreground="{StaticResource TextSecondaryBrush}"
                                FontSize="13"
-                               HorizontalAlignment="Center" />
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,10" />
+                    <Button Content="Reset Filters"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding ResetFiltersCommand}"
+                            Visibility="{Binding HasFiltersActive, Converter={StaticResource BoolToVis}}"
+                            HorizontalAlignment="Center" />
                 </StackPanel>
 
-                <!-- Attention Overlay (Locked Phone / Trust / USB Debugging) -->
+                <!-- Interactive Guided Attention Overlay -->
                 <Border Background="{StaticResource BgBaseBrush}"
                         Visibility="{Binding ShowAttentionOverlay, Converter={StaticResource BoolToVis}}"
-                        Padding="24">
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360">
-                        <Border Width="54" Height="54" CornerRadius="27" Background="#3B250E" HorizontalAlignment="Center" Margin="0,0,0,14">
+                        Padding="22">
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="390">
+                        <Border Width="54" Height="54" CornerRadius="27" Background="#3B250E" HorizontalAlignment="Center" Margin="0,0,0,12">
                             <TextBlock FontFamily="Segoe MDL2 Assets"
                                        Text="&#xE72E;"
                                        FontSize="24"
@@ -486,12 +894,32 @@
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource TextPrimaryBrush}"
                                    HorizontalAlignment="Center"
-                                   Margin="0,0,0,6" />
+                                   Margin="0,0,0,5" />
                         <TextBlock Text="{Binding SelectedEndpoint.StatusMessage}"
                                    Foreground="{StaticResource TextSecondaryBrush}"
                                    TextWrapping="Wrap"
                                    TextAlignment="Center"
-                                   Margin="0,0,0,16" />
+                                   Margin="0,0,0,12" />
+
+                        <Border Background="{StaticResource BgSurfaceBrush}"
+                                BorderBrush="#78350F"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="12"
+                                Margin="0,0,0,14">
+                            <ItemsControl ItemsSource="{Binding AttentionGuideSteps}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Border>
+
                         <Button Content="Retry / Rescan Devices"
                                 Style="{StaticResource PrimaryButtonStyle}"
                                 HorizontalAlignment="Center"
@@ -524,29 +952,53 @@
                 <Border x:Name="DropHighlightBorder"
                         BorderBrush="{StaticResource AccentBlueBrush}"
                         BorderThickness="2"
-                        Background="#1A3B82F6"
+                        Background="#1F3B82F6"
                         CornerRadius="8"
                         Margin="6"
                         Visibility="Collapsed"
                         IsHitTestVisible="False">
-                    <TextBlock Text="Drop files or folders here to transfer"
-                               Foreground="{StaticResource AccentBlueBrush}"
-                               FontWeight="SemiBold"
-                               FontSize="15"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center" />
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock x:Name="DropOverlayTitle"
+                                   Text="Drop files or folders here to Copy"
+                                   Foreground="{StaticResource AccentBlueBrush}"
+                                   FontWeight="SemiBold"
+                                   FontSize="15"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Text="Hold Shift while dropping to Move"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="11"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
                 </Border>
             </Grid>
 
-            <!-- 5. Footer -->
-            <Border Grid.Row="4"
+            <!-- 6. Footer -->
+            <Border Grid.Row="5"
                     Background="{StaticResource BgElevatedBrush}"
                     BorderBrush="{StaticResource BorderSubtleBrush}"
                     BorderThickness="0,1,0,0"
                     Padding="12,6">
-                <TextBlock Text="{Binding SelectionSummary}"
-                           FontSize="11"
-                           Foreground="{StaticResource TextSecondaryBrush}" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding SelectionSummary}"
+                               FontSize="11"
+                               Foreground="{StaticResource TextSecondaryBrush}" />
+                    <Button Grid.Column="1"
+                            Content="Select All"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Foreground="{StaticResource AccentBlueBrush}"
+                            FontSize="11"
+                            Cursor="Hand"
+                            Margin="10,0,0,0"
+                            Click="SelectAll_Click" />
+                </Grid>
             </Border>
         </Grid>
     </Border>

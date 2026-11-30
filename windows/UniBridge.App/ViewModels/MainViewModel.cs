@@ -3,10 +3,29 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using UniBridge.Core.Models;
 using UniBridge.Core.Services;
 
 namespace UniBridge.App.ViewModels;
+
+public enum PaneViewMode
+{
+    List,
+    Grid
+}
+
+public enum EntryCategory
+{
+    All,
+    Folders,
+    Images,
+    Videos,
+    Audio,
+    Documents,
+    Archives
+}
 
 public sealed record BreadcrumbSegment(string Title, RemoteLocation Location);
 
@@ -22,8 +41,48 @@ public sealed record SortFieldOption(SortField Field, string DisplayName)
     public override string ToString() => DisplayName;
 }
 
-public sealed class BrowserEntryViewModel
+public sealed class CategoryChipViewModel
 {
+    public EntryCategory Category { get; init; }
+    public required string Title { get; init; }
+    public required string IconGlyph { get; init; }
+    public int Count { get; init; }
+    public bool IsSelected { get; init; }
+    public string CountText => Count > 0 && Category != EntryCategory.All ? Count.ToString() : "";
+    public bool ShowCount => Category != EntryCategory.All && Count > 0;
+}
+
+public sealed class DeviceChipViewModel
+{
+    public required StorageEndpoint Endpoint { get; init; }
+    public required string IconGlyph { get; init; }
+    public required string AccentColor { get; init; }
+    public string StatusDotColor => Endpoint.RequiresAttention ? "#F59E0B" : "#10B981";
+    public bool IsLeft { get; init; }
+    public bool IsRight { get; init; }
+    public bool IsAssigned => IsLeft || IsRight;
+    public bool IsPendrive => Endpoint.Platform == EndpointPlatform.Pendrive && Endpoint.Drive is not null;
+    public bool HasCapacity => Endpoint.TotalBytes > 0;
+    public double UsagePercent => Endpoint.UsageFraction * 100.0;
+    public string SubtitleText => Endpoint.TotalBytes > 0
+        ? $"{FormattingHelpers.FormatByteCount(Endpoint.AvailableBytes)} free"
+        : (Endpoint.RequiresAttention ? "Action needed" : Endpoint.DetailBadge);
+    public string BorderColor => IsAssigned ? AccentColor : "#30363D";
+}
+
+public sealed class BrowserEntryViewModel : ObservableObject
+{
+    private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase)
+        { "jpg", "jpeg", "png", "gif", "webp", "bmp" };
+    private static readonly HashSet<string> VideoExts = new(StringComparer.OrdinalIgnoreCase)
+        { "mp4", "mov", "mkv", "avi", "webm", "m4v", "wmv" };
+    private static readonly HashSet<string> AudioExts = new(StringComparer.OrdinalIgnoreCase)
+        { "mp3", "wav", "flac", "aac", "m4a", "ogg", "wma" };
+    private static readonly HashSet<string> DocExts = new(StringComparer.OrdinalIgnoreCase)
+        { "pdf", "doc", "docx", "txt", "md", "rtf", "csv", "xls", "xlsx", "ppt", "pptx", "json", "xml" };
+    private static readonly HashSet<string> ArchiveExts = new(StringComparer.OrdinalIgnoreCase)
+        { "zip", "rar", "7z", "tar", "gz", "iso", "apk", "ipa" };
+
     public BrowserEntry Entry { get; }
     public string Name => Entry.Name;
     public bool IsDirectory => Entry.IsDirectory;
@@ -31,12 +90,35 @@ public sealed class BrowserEntryViewModel
     public DateTime ModifiedDate => Entry.ModifiedDate;
     public string KindDescription => Entry.KindDescription;
     public string DisplaySize => Entry.IsDirectory ? "--" : FormattingHelpers.FormatByteCount(Entry.Size);
+    public string ShortSizeLabel => Entry.IsDirectory ? "Folder" : FormattingHelpers.FormatByteCount(Entry.Size);
     public string DisplayDate => Entry.ModifiedDate == DateTime.MinValue
         ? "--"
         : Entry.ModifiedDate.ToString("yyyy-MM-dd HH:mm");
+    public string ExtensionBadge => !Entry.IsDirectory && !string.IsNullOrEmpty(Entry.FileExtension)
+        ? Entry.FileExtension.ToUpperInvariant()
+        : "";
+    public bool HasExtensionBadge => !string.IsNullOrEmpty(ExtensionBadge);
+    public bool IsImageFile => !Entry.IsDirectory && ImageExts.Contains(Entry.FileExtension);
 
     public string IconGlyph { get; }
     public string IconColor { get; }
+
+    private ImageSource? _thumbnail;
+    private bool _thumbnailLoaded;
+    public ImageSource? Thumbnail
+    {
+        get
+        {
+            if (!_thumbnailLoaded && IsImageFile && Entry.Location.IsLocal)
+            {
+                _thumbnailLoaded = true;
+                _thumbnail = TryLoadThumbnail(Entry.Location.Path, 140);
+            }
+            return _thumbnail;
+        }
+    }
+
+    public bool HasThumbnail => Thumbnail is not null;
 
     public BrowserEntryViewModel(BrowserEntry entry)
     {
@@ -44,19 +126,48 @@ public sealed class BrowserEntryViewModel
         (IconGlyph, IconColor) = ResolveIcon(entry);
     }
 
+    public static bool MatchesCategory(BrowserEntry entry, EntryCategory category) => category switch
+    {
+        EntryCategory.All => true,
+        EntryCategory.Folders => entry.IsDirectory,
+        EntryCategory.Images => !entry.IsDirectory && (ImageExts.Contains(entry.FileExtension) || entry.FileExtension.Equals("heic", StringComparison.OrdinalIgnoreCase) || entry.FileExtension.Equals("svg", StringComparison.OrdinalIgnoreCase)),
+        EntryCategory.Videos => !entry.IsDirectory && VideoExts.Contains(entry.FileExtension),
+        EntryCategory.Audio => !entry.IsDirectory && AudioExts.Contains(entry.FileExtension),
+        EntryCategory.Documents => !entry.IsDirectory && DocExts.Contains(entry.FileExtension),
+        EntryCategory.Archives => !entry.IsDirectory && ArchiveExts.Contains(entry.FileExtension),
+        _ => true
+    };
+
+    public static ImageSource? TryLoadThumbnail(string path, int decodeWidth)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri(path);
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = decodeWidth;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static (string glyph, string color) ResolveIcon(BrowserEntry entry)
     {
         if (entry.IsDirectory) return ("\uE8B7", "#60A5FA");
-        return entry.FileExtension switch
-        {
-            "jpg" or "jpeg" or "png" or "gif" or "webp" or "heic" or "bmp" or "svg" => ("\uEB9F", "#F472B6"),
-            "mp4" or "mov" or "mkv" or "avi" or "webm" or "m4v" => ("\uE8B2", "#C084FC"),
-            "mp3" or "wav" or "flac" or "aac" or "m4a" or "ogg" => ("\uE8D6", "#34D399"),
-            "zip" or "rar" or "7z" or "tar" or "gz" or "iso" => ("\uE7B8", "#FBBF24"),
-            "pdf" or "doc" or "docx" or "txt" or "md" or "csv" or "xlsx" or "pptx" => ("\uE8A5", "#93C5FD"),
-            "apk" or "exe" or "msi" or "ps1" or "bat" or "sh" => ("\uE756", "#FB923C"),
-            _ => ("\uE7C3", "#9CA3AF")
-        };
+        if (ImageExts.Contains(entry.FileExtension) || entry.FileExtension is "heic" or "svg") return ("\uEB9F", "#F472B6");
+        if (VideoExts.Contains(entry.FileExtension)) return ("\uE8B2", "#C084FC");
+        if (AudioExts.Contains(entry.FileExtension)) return ("\uE8D6", "#34D399");
+        if (ArchiveExts.Contains(entry.FileExtension)) return ("\uE7B8", "#FBBF24");
+        if (DocExts.Contains(entry.FileExtension)) return ("\uE8A5", "#93C5FD");
+        if (entry.FileExtension is "exe" or "msi" or "ps1" or "bat" or "sh") return ("\uE756", "#FB923C");
+        return ("\uE7C3", "#9CA3AF");
     }
 }
 
@@ -215,10 +326,13 @@ public sealed class PaneViewModel : ObservableObject
     private bool _suppressEndpointSelection;
 
     public string PaneTitle { get; }
+    public bool IsLeftPane { get; }
+    public string PaneAccentColor => IsLeftPane ? "#3B82F6" : "#14B8A6";
     public ObservableCollection<StorageEndpoint> Endpoints { get; } = [];
     public ObservableCollection<BrowserEntryViewModel> VisibleEntries { get; } = [];
     public ObservableCollection<BreadcrumbSegment> Breadcrumbs { get; } = [];
     public ObservableCollection<QuickFolderItem> QuickFolders { get; } = [];
+    public ObservableCollection<CategoryChipViewModel> CategoryChips { get; } = [];
     public List<BrowserEntry> SelectedEntries { get; private set; } = [];
 
     public static IReadOnlyList<SortFieldOption> SortOptions { get; } =
@@ -228,6 +342,56 @@ public sealed class PaneViewModel : ObservableObject
         new(SortField.DateModified, "Modified"),
         new(SortField.Kind, "Kind")
     ];
+
+    public event Action<PaneViewModel>? SelectionChanged;
+    public event Action<PaneViewModel>? EndpointChanged;
+
+    private bool _isActivePane;
+    public bool IsActivePane
+    {
+        get => _isActivePane;
+        set
+        {
+            if (SetProperty(ref _isActivePane, value))
+            {
+                OnPropertyChanged(nameof(PaneBorderColor));
+                OnPropertyChanged(nameof(PaneBorderThicknessValue));
+            }
+        }
+    }
+
+    public string PaneBorderColor => IsActivePane ? PaneAccentColor : "#30363D";
+    public Thickness PaneBorderThicknessValue => IsActivePane ? new Thickness(1.5) : new Thickness(1);
+
+    private PaneViewMode _viewMode = PaneViewMode.List;
+    public PaneViewMode ViewMode
+    {
+        get => _viewMode;
+        set
+        {
+            if (SetProperty(ref _viewMode, value))
+            {
+                OnPropertyChanged(nameof(IsListView));
+                OnPropertyChanged(nameof(IsGridView));
+            }
+        }
+    }
+
+    public bool IsListView => ViewMode == PaneViewMode.List;
+    public bool IsGridView => ViewMode == PaneViewMode.Grid;
+
+    private EntryCategory _activeCategory = EntryCategory.All;
+    public EntryCategory ActiveCategory
+    {
+        get => _activeCategory;
+        set
+        {
+            if (SetProperty(ref _activeCategory, value))
+            {
+                ApplyFilter();
+            }
+        }
+    }
 
     private StorageEndpoint? _selectedEndpoint;
     public StorageEndpoint? SelectedEndpoint
@@ -243,11 +407,16 @@ public sealed class PaneViewModel : ObservableObject
                 OnPropertyChanged(nameof(CanModifyFilesystem));
                 OnPropertyChanged(nameof(EndpointSubtitle));
                 OnPropertyChanged(nameof(FreeSpaceSummary));
+                OnPropertyChanged(nameof(AttentionGuideSteps));
+                OnPropertyChanged(nameof(IsEmpty));
+                EndpointChanged?.Invoke(this);
 
                 if (!_suppressEndpointSelection && value is not null)
                 {
                     _backStack.Clear();
                     _forwardStack.Clear();
+                    _activeCategory = EntryCategory.All;
+                    OnPropertyChanged(nameof(ActiveCategory));
                     _ = NavigateToAsync(value.RootLocation, recordHistory: false);
                 }
             }
@@ -343,12 +512,14 @@ public sealed class PaneViewModel : ObservableObject
             if (SetProperty(ref _errorMessage, value))
             {
                 OnPropertyChanged(nameof(HasError));
+                OnPropertyChanged(nameof(IsEmpty));
             }
         }
     }
 
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
     public bool IsEmpty => !IsLoading && !ShowAttentionOverlay && !HasError && VisibleEntries.Count == 0;
+    public bool HasFiltersActive => ActiveCategory != EntryCategory.All || !string.IsNullOrWhiteSpace(SearchQuery);
     public bool ShowQuickFolders => SelectedEndpoint?.Platform == EndpointPlatform.WindowsPC;
     public bool CanEject => SelectedEndpoint?.Platform == EndpointPlatform.Pendrive && SelectedEndpoint.Drive is not null;
     public bool ShowAttentionOverlay => SelectedEndpoint?.RequiresAttention == true;
@@ -356,8 +527,32 @@ public sealed class PaneViewModel : ObservableObject
     public bool CanNavigateBack => _backStack.Count > 0;
     public bool CanNavigateForward => _forwardStack.Count > 0;
     public bool CanNavigateUp => CurrentLocation is not null && SelectedEndpoint is not null && !IsAtRoot(CurrentLocation, SelectedEndpoint.RootLocation);
+    public bool HasSelection => SelectedEntries.Count > 0;
+    public bool IsSingleSelection => SelectedEntries.Count == 1;
     public string SortDirectionGlyph => SortAscending ? "▲" : "▼";
     public string EndpointSubtitle => SelectedEndpoint?.Subtitle ?? "No device selected";
+
+    public IReadOnlyList<string> AttentionGuideSteps
+    {
+        get
+        {
+            if (SelectedEndpoint?.Platform is EndpointPlatform.IOSMedia or EndpointPlatform.IOSApp)
+            {
+                return
+                [
+                    "1. Unlock your iPhone or iPad with its passcode.",
+                    "2. Tap 'Trust This Computer' if prompted on screen.",
+                    "3. Keep the screen awake and click Retry / Rescan below."
+                ];
+            }
+            return
+            [
+                "1. Unlock your Android phone screen.",
+                "2. Pull down Notifications -> tap 'USB' -> choose 'File Transfer (MTP)'.",
+                "3. Optional: enable USB Debugging for faster ADB folder transfers."
+            ];
+        }
+    }
 
     public string FreeSpaceSummary => SelectedEndpoint switch
     {
@@ -383,21 +578,36 @@ public sealed class PaneViewModel : ObservableObject
         }
     }
 
+    public string SelectionBarText
+    {
+        get
+        {
+            if (SelectedEntries.Count == 0) return "";
+            var selectedBytes = SelectedEntries.Where(e => !e.IsDirectory).Sum(e => e.Size);
+            return $"{SelectedEntries.Count} selected  •  {FormattingHelpers.FormatByteCount(selectedBytes)}";
+        }
+    }
+
     public string EmptyStateText => ShowAttentionOverlay
         ? SelectedEndpoint?.StatusMessage ?? "Device needs attention"
         : string.IsNullOrWhiteSpace(SearchQuery)
-            ? "Folder is empty"
-            : "No matching files or folders";
+            ? (ActiveCategory == EntryCategory.All ? "Folder is empty" : $"No {ActiveCategory.ToString().ToLowerInvariant()} in this folder")
+            : $"No items matching \"{SearchQuery}\"";
 
     public ICommand BackCommand { get; }
     public ICommand ForwardCommand { get; }
     public ICommand UpCommand { get; }
     public ICommand RefreshCommand { get; }
     public ICommand ToggleSortDirectionCommand { get; }
+    public ICommand SetListViewCommand { get; }
+    public ICommand SetGridViewCommand { get; }
+    public ICommand ResetFiltersCommand { get; }
+    public ICommand ClearSearchCommand { get; }
 
-    public PaneViewModel(string paneTitle, UnifiedTransferService transferService)
+    public PaneViewModel(string paneTitle, bool isLeftPane, UnifiedTransferService transferService)
     {
         PaneTitle = paneTitle;
+        IsLeftPane = isLeftPane;
         _transferService = transferService;
 
         BackCommand = new AsyncRelayCommand(GoBackAsync, () => CanNavigateBack);
@@ -405,6 +615,15 @@ public sealed class PaneViewModel : ObservableObject
         UpCommand = new AsyncRelayCommand(GoUpAsync, () => CanNavigateUp);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         ToggleSortDirectionCommand = new RelayCommand(() => SortAscending = !SortAscending);
+        SetListViewCommand = new RelayCommand(() => ViewMode = PaneViewMode.List);
+        SetGridViewCommand = new RelayCommand(() => ViewMode = PaneViewMode.Grid);
+        ResetFiltersCommand = new RelayCommand(() =>
+        {
+            _searchQuery = string.Empty;
+            OnPropertyChanged(nameof(SearchQuery));
+            ActiveCategory = EntryCategory.All;
+        });
+        ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty);
 
         PopulateQuickFolders();
     }
@@ -438,6 +657,10 @@ public sealed class PaneViewModel : ObservableObject
     {
         SelectedEntries = selected.Select(x => x.Entry).ToList();
         OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(SelectionBarText));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(IsSingleSelection));
+        SelectionChanged?.Invoke(this);
         RelayCommand.RaiseCanExecuteChanged();
     }
 
@@ -481,6 +704,8 @@ public sealed class PaneViewModel : ObservableObject
         {
             _backStack.Clear();
             _forwardStack.Clear();
+            _activeCategory = EntryCategory.All;
+            OnPropertyChanged(nameof(ActiveCategory));
             await NavigateToAsync(SelectedEndpoint.RootLocation, recordHistory: false);
         }
     }
@@ -506,8 +731,10 @@ public sealed class PaneViewModel : ObservableObject
         {
             _rawEntries = [];
             VisibleEntries.Clear();
+            RebuildCategoryChips();
             ErrorMessage = SelectedEndpoint.StatusMessage;
             OnPropertyChanged(nameof(SelectionSummary));
+            OnPropertyChanged(nameof(IsEmpty));
             return;
         }
 
@@ -529,8 +756,10 @@ public sealed class PaneViewModel : ObservableObject
         {
             _rawEntries = [];
             VisibleEntries.Clear();
+            RebuildCategoryChips();
             ErrorMessage = ex.Message;
             OnPropertyChanged(nameof(SelectionSummary));
+            OnPropertyChanged(nameof(IsEmpty));
         }
         finally
         {
@@ -579,20 +808,62 @@ public sealed class PaneViewModel : ObservableObject
     private void ApplyFilter()
     {
         VisibleEntries.Clear();
-        IEnumerable<BrowserEntry> filtered = _rawEntries;
-        if (!string.IsNullOrWhiteSpace(SearchQuery))
-        {
-            var q = SearchQuery.Trim();
-            filtered = filtered.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
-        }
-        foreach (var entry in filtered)
+        var q = SearchQuery.Trim();
+        IEnumerable<BrowserEntry> searchFiltered = string.IsNullOrWhiteSpace(q)
+            ? _rawEntries
+            : _rawEntries.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+        foreach (var entry in searchFiltered.Where(e => BrowserEntryViewModel.MatchesCategory(e, ActiveCategory)))
         {
             VisibleEntries.Add(new BrowserEntryViewModel(entry));
         }
+
+        RebuildCategoryChips(searchFiltered);
         SelectedEntries = [];
         OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(SelectionBarText));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(IsSingleSelection));
+        OnPropertyChanged(nameof(HasFiltersActive));
         OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(IsEmpty));
+        SelectionChanged?.Invoke(this);
+    }
+
+    private void RebuildCategoryChips(IEnumerable<BrowserEntry>? searchBase = null)
+    {
+        var items = (searchBase ?? _rawEntries).ToList();
+        CategoryChips.Clear();
+
+        (EntryCategory cat, string title, string glyph)[] defs =
+        [
+            (EntryCategory.All, "All", "\uE8A9"),
+            (EntryCategory.Folders, "Folders", "\uE8B7"),
+            (EntryCategory.Images, "Images", "\uEB9F"),
+            (EntryCategory.Videos, "Videos", "\uE8B2"),
+            (EntryCategory.Audio, "Audio", "\uE8D6"),
+            (EntryCategory.Documents, "Docs", "\uE8A5"),
+            (EntryCategory.Archives, "Archives", "\uE7B8")
+        ];
+
+        foreach (var (cat, title, glyph) in defs)
+        {
+            int count = cat == EntryCategory.All
+                ? items.Count
+                : items.Count(e => BrowserEntryViewModel.MatchesCategory(e, cat));
+            if (cat != EntryCategory.All && count == 0 && ActiveCategory != cat)
+            {
+                continue;
+            }
+            CategoryChips.Add(new CategoryChipViewModel
+            {
+                Category = cat,
+                Title = title,
+                IconGlyph = glyph,
+                Count = count,
+                IsSelected = ActiveCategory == cat
+            });
+        }
     }
 
     private void RebuildBreadcrumbs()
@@ -674,10 +945,12 @@ public sealed class MainViewModel : ObservableObject
 {
     private readonly DeviceManager _deviceManager = new();
     private readonly UnifiedTransferService _transferService;
+    private CancellationTokenSource? _toastCts;
 
     public PaneViewModel LeftPane { get; }
     public PaneViewModel RightPane { get; }
     public ObservableCollection<TransferJobViewModel> Jobs { get; } = [];
+    public ObservableCollection<DeviceChipViewModel> DeviceChips { get; } = [];
 
     public static IReadOnlyList<ConflictPolicyOption> ConflictPolicies { get; } =
     [
@@ -704,6 +977,19 @@ public sealed class MainViewModel : ObservableObject
             {
                 LeftPane.ShowHidden = value;
                 RightPane.ShowHidden = value;
+            }
+        }
+    }
+
+    private bool _showInspector;
+    public bool ShowInspector
+    {
+        get => _showInspector;
+        set
+        {
+            if (SetProperty(ref _showInspector, value))
+            {
+                RefreshInspectorProperties();
             }
         }
     }
@@ -735,6 +1021,106 @@ public sealed class MainViewModel : ObservableObject
         set => SetProperty(ref _isTransfersExpanded, value);
     }
 
+    private bool _hasToast;
+    public bool HasToast
+    {
+        get => _hasToast;
+        set => SetProperty(ref _hasToast, value);
+    }
+
+    private string _toastTitle = "";
+    public string ToastTitle
+    {
+        get => _toastTitle;
+        set => SetProperty(ref _toastTitle, value);
+    }
+
+    private string _toastSubtitle = "";
+    public string ToastSubtitle
+    {
+        get => _toastSubtitle;
+        set => SetProperty(ref _toastSubtitle, value);
+    }
+
+    private string _toastIconGlyph = "\uE73E";
+    public string ToastIconGlyph
+    {
+        get => _toastIconGlyph;
+        set => SetProperty(ref _toastIconGlyph, value);
+    }
+
+    private string _toastAccentColor = "#10B981";
+    public string ToastAccentColor
+    {
+        get => _toastAccentColor;
+        set => SetProperty(ref _toastAccentColor, value);
+    }
+
+    private PaneViewModel _activePane;
+    public PaneViewModel ActivePane => _activePane;
+    public PaneViewModel InactivePane => ReferenceEquals(_activePane, LeftPane) ? RightPane : LeftPane;
+
+    // Inspector computed properties
+    public string InspectorPaneLabel => ReferenceEquals(ActivePane, LeftPane) ? "Left Pane" : "Right Pane";
+    public string InspectorPaneColor => ReferenceEquals(ActivePane, LeftPane) ? "#3B82F6" : "#14B8A6";
+    public bool IsInspectorEmpty => ActivePane.SelectedEntries.Count == 0;
+    public bool IsInspectorSingle => ActivePane.SelectedEntries.Count == 1;
+    public bool IsInspectorMulti => ActivePane.SelectedEntries.Count > 1;
+    public bool HasInspectorPreview => InspectorPreviewImage is not null;
+    public bool HasInspectorLocalItem => ActivePane.SelectedEntries.Any(e => e.Location.IsLocal);
+    public bool CanInspectorCopy => ActivePane.SelectedEntries.Count > 0 && InactivePane.SelectedEndpoint is { RequiresAttention: false, IsReadOnly: false };
+    public bool CanInspectorMove => CanInspectorCopy && ActivePane.SelectedEndpoint?.IsReadOnly != true;
+    public bool CanInspectorModify => ActivePane.CanModifyFilesystem && ActivePane.SelectedEntries.Count > 0;
+
+    public string InspectorTitle => ActivePane.SelectedEntries.Count switch
+    {
+        0 => ActivePane.SelectedEndpoint?.Name ?? "No Device",
+        1 => ActivePane.SelectedEntries[0].Name,
+        var n => $"{n} items selected"
+    };
+
+    public string InspectorSubtitle => ActivePane.SelectedEntries.Count switch
+    {
+        0 => ActivePane.SelectedEndpoint?.Subtitle ?? "Select a file or folder to inspect",
+        1 => ActivePane.SelectedEntries[0].KindDescription,
+        _ => $"{ActivePane.SelectedEntries.Count(e => !e.IsDirectory)} files, {ActivePane.SelectedEntries.Count(e => e.IsDirectory)} folders"
+    };
+
+    public string InspectorSizeText => ActivePane.SelectedEntries.Count switch
+    {
+        0 => ActivePane.SelectedEndpoint is { TotalBytes: > 0 } ep
+            ? $"{FormattingHelpers.FormatByteCount(ep.AvailableBytes)} free / {FormattingHelpers.FormatByteCount(ep.TotalBytes)}"
+            : "--",
+        1 => ActivePane.SelectedEntries[0].IsDirectory ? "Folder" : FormattingHelpers.FormatByteCount(ActivePane.SelectedEntries[0].Size),
+        _ => FormattingHelpers.FormatByteCount(ActivePane.SelectedEntries.Where(e => !e.IsDirectory).Sum(e => e.Size))
+    };
+
+    public string InspectorModifiedText => ActivePane.SelectedEntries.Count == 1 && ActivePane.SelectedEntries[0].ModifiedDate != DateTime.MinValue
+        ? ActivePane.SelectedEntries[0].ModifiedDate.ToString("yyyy-MM-dd HH:mm:ss")
+        : "--";
+
+    public string InspectorPathText => ActivePane.SelectedEntries.Count switch
+    {
+        0 => ActivePane.CurrentLocation?.Path ?? "--",
+        1 => ActivePane.SelectedEntries[0].Location.Path,
+        _ => ActivePane.CurrentLocation?.Path ?? "--"
+    };
+
+    public string InspectorIconGlyph => ActivePane.SelectedEntries.Count == 1
+        ? new BrowserEntryViewModel(ActivePane.SelectedEntries[0]).IconGlyph
+        : "\uE8B7";
+
+    public ImageSource? InspectorPreviewImage
+    {
+        get
+        {
+            if (ActivePane.SelectedEntries.Count != 1) return null;
+            var entry = ActivePane.SelectedEntries[0];
+            if (!BrowserEntryViewModel.MatchesCategory(entry, EntryCategory.Images) || !entry.Location.IsLocal) return null;
+            return BrowserEntryViewModel.TryLoadThumbnail(entry.Location.Path, 420);
+        }
+    }
+
     public string ConnectedSummary => ConnectedDeviceCount switch
     {
         0 => "No external devices connected",
@@ -750,30 +1136,162 @@ public sealed class MainViewModel : ObservableObject
 
     public ICommand RescanCommand { get; }
     public ICommand SwapPanesCommand { get; }
+    public ICommand ToggleInspectorCommand { get; }
+    public ICommand DismissToastCommand { get; }
     public ICommand CopyLeftToRightCommand { get; }
     public ICommand MoveLeftToRightCommand { get; }
     public ICommand CopyRightToLeftCommand { get; }
     public ICommand MoveRightToLeftCommand { get; }
     public ICommand ClearFinishedJobsCommand { get; }
+    public ICommand PauseAllJobsCommand { get; }
+    public ICommand CancelAllJobsCommand { get; }
+    public ICommand PinFolderActiveCommand { get; }
+    public ICommand CopyInspectorPathCommand { get; }
+    public ICommand InspectorCopyCommand { get; }
+    public ICommand InspectorMoveCommand { get; }
+    public ICommand InspectorRenameCommand { get; }
+    public ICommand InspectorDeleteCommand { get; }
+    public ICommand InspectorRevealCommand { get; }
 
     public MainViewModel()
     {
         _transferService = new UnifiedTransferService(_deviceManager.MTPService, _deviceManager.ADBService, _deviceManager.IOSService);
-        LeftPane = new PaneViewModel("Left Pane", _transferService);
-        RightPane = new PaneViewModel("Right Pane", _transferService);
+        LeftPane = new PaneViewModel("Left Pane", isLeftPane: true, _transferService);
+        RightPane = new PaneViewModel("Right Pane", isLeftPane: false, _transferService);
+        _activePane = LeftPane;
+        LeftPane.IsActivePane = true;
+
+        LeftPane.SelectionChanged += pane => { if (ReferenceEquals(pane, ActivePane)) RefreshInspectorProperties(); };
+        RightPane.SelectionChanged += pane => { if (ReferenceEquals(pane, ActivePane)) RefreshInspectorProperties(); };
+        LeftPane.EndpointChanged += _ => RebuildDeviceChips();
+        RightPane.EndpointChanged += _ => RebuildDeviceChips();
 
         RescanCommand = new AsyncRelayCommand(RescanAsync);
         SwapPanesCommand = new AsyncRelayCommand(SwapPanesAsync);
+        ToggleInspectorCommand = new RelayCommand(() => ShowInspector = !ShowInspector);
+        DismissToastCommand = new RelayCommand(() =>
+        {
+            _toastCts?.Cancel();
+            HasToast = false;
+        });
+
         CopyLeftToRightCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(LeftPane, RightPane, TransferMode.Copy), () => CanTransfer(LeftPane, RightPane));
         MoveLeftToRightCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(LeftPane, RightPane, TransferMode.Move), () => CanTransfer(LeftPane, RightPane, move: true));
         CopyRightToLeftCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(RightPane, LeftPane, TransferMode.Copy), () => CanTransfer(RightPane, LeftPane));
         MoveRightToLeftCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(RightPane, LeftPane, TransferMode.Move), () => CanTransfer(RightPane, LeftPane, move: true));
         ClearFinishedJobsCommand = new RelayCommand(ClearFinishedJobs, () => Jobs.Any(j => !j.IsActive));
+        PauseAllJobsCommand = new RelayCommand(PauseAllJobs, () => Jobs.Any(j => j.CanPause));
+        CancelAllJobsCommand = new RelayCommand(CancelAllJobs, () => Jobs.Any(j => j.CanCancel));
+        PinFolderActiveCommand = new AsyncRelayCommand(() => AddCustomFolderAsync(ActivePane));
+
+        CopyInspectorPathCommand = new RelayCommand(CopyActivePathToClipboard, () => ActivePane.SelectedEntries.Count <= 1);
+        InspectorCopyCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(ActivePane, InactivePane, TransferMode.Copy), () => CanInspectorCopy);
+        InspectorMoveCommand = new AsyncRelayCommand(() => StartPaneTransferAsync(ActivePane, InactivePane, TransferMode.Move), () => CanInspectorMove);
+        InspectorRenameCommand = new AsyncRelayCommand(() => RenameSelectedAsync(ActivePane), () => CanInspectorModify && ActivePane.IsSingleSelection);
+        InspectorDeleteCommand = new AsyncRelayCommand(() => DeleteSelectedAsync(ActivePane), () => CanInspectorModify);
+        InspectorRevealCommand = new RelayCommand(RevealActiveSelectionInExplorer, () => HasInspectorLocalItem);
+    }
+
+    public void SetActivePane(PaneViewModel pane)
+    {
+        if (ReferenceEquals(_activePane, pane)) return;
+        _activePane.IsActivePane = false;
+        _activePane = pane;
+        _activePane.IsActivePane = true;
+        OnPropertyChanged(nameof(ActivePane));
+        OnPropertyChanged(nameof(InactivePane));
+        RefreshInspectorProperties();
+        RelayCommand.RaiseCanExecuteChanged();
+    }
+
+    public void ShowToast(string title, string subtitle = "", string iconGlyph = "\uE73E", string accentColor = "#10B981")
+    {
+        _toastCts?.Cancel();
+        _toastCts = new CancellationTokenSource();
+        var ct = _toastCts.Token;
+
+        ToastTitle = title;
+        ToastSubtitle = subtitle;
+        ToastIconGlyph = iconGlyph;
+        ToastAccentColor = accentColor;
+        HasToast = true;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3200, ct);
+                if (!ct.IsCancellationRequested)
+                {
+                    Application.Current?.Dispatcher.Invoke(() => HasToast = false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Replaced by newer toast
+            }
+        });
+    }
+
+    private void RefreshInspectorProperties()
+    {
+        OnPropertyChanged(nameof(InspectorPaneLabel));
+        OnPropertyChanged(nameof(InspectorPaneColor));
+        OnPropertyChanged(nameof(IsInspectorEmpty));
+        OnPropertyChanged(nameof(IsInspectorSingle));
+        OnPropertyChanged(nameof(IsInspectorMulti));
+        OnPropertyChanged(nameof(InspectorTitle));
+        OnPropertyChanged(nameof(InspectorSubtitle));
+        OnPropertyChanged(nameof(InspectorSizeText));
+        OnPropertyChanged(nameof(InspectorModifiedText));
+        OnPropertyChanged(nameof(InspectorPathText));
+        OnPropertyChanged(nameof(InspectorIconGlyph));
+        OnPropertyChanged(nameof(InspectorPreviewImage));
+        OnPropertyChanged(nameof(HasInspectorPreview));
+        OnPropertyChanged(nameof(HasInspectorLocalItem));
+        OnPropertyChanged(nameof(CanInspectorCopy));
+        OnPropertyChanged(nameof(CanInspectorMove));
+        OnPropertyChanged(nameof(CanInspectorModify));
+    }
+
+    private void RebuildDeviceChips()
+    {
+        DeviceChips.Clear();
+        foreach (var ep in LeftPane.Endpoints)
+        {
+            var (glyph, color) = ep.Platform switch
+            {
+                EndpointPlatform.WindowsPC => ("\uE7F4", "#3B82F6"),
+                EndpointPlatform.Pendrive => ("\uE88E", "#F59E0B"),
+                EndpointPlatform.AndroidMTP or EndpointPlatform.AndroidADB => ("\uE8EA", "#10B981"),
+                EndpointPlatform.IOSMedia => ("\uE8EA", "#8B5CF6"),
+                EndpointPlatform.IOSApp => ("\uE74C", "#A855F7"),
+                _ => ("\uE8B7", "#60A5FA")
+            };
+
+            DeviceChips.Add(new DeviceChipViewModel
+            {
+                Endpoint = ep,
+                IconGlyph = glyph,
+                AccentColor = color,
+                IsLeft = LeftPane.SelectedEndpoint?.Id == ep.Id,
+                IsRight = RightPane.SelectedEndpoint?.Id == ep.Id
+            });
+        }
     }
 
     public async Task InitializeAsync()
     {
         await RescanAsync();
+    }
+
+    public async Task AssignEndpointToPaneAsync(StorageEndpoint endpoint, PaneViewModel pane)
+    {
+        SetActivePane(pane);
+        var list = LeftPane.Endpoints.ToList();
+        await pane.SetAvailableEndpointsAsync(list, endpoint.Id);
+        RebuildDeviceChips();
+        RefreshInspectorProperties();
     }
 
     public async Task RescanAsync()
@@ -788,6 +1306,8 @@ public sealed class MainViewModel : ObservableObject
             var nonPc = endpoints.FirstOrDefault(e => e.Platform != EndpointPlatform.WindowsPC);
             await LeftPane.SetAvailableEndpointsAsync(endpoints, LeftPane.SelectedEndpoint?.Id ?? "win::local");
             await RightPane.SetAvailableEndpointsAsync(endpoints, RightPane.SelectedEndpoint?.Id ?? nonPc?.Id ?? "win::local");
+            RebuildDeviceChips();
+            RefreshInspectorProperties();
         }
         finally
         {
@@ -803,10 +1323,13 @@ public sealed class MainViewModel : ObservableObject
         var endpoints = LeftPane.Endpoints.ToList();
         await LeftPane.SetAvailableEndpointsAsync(endpoints, rightId);
         await RightPane.SetAvailableEndpointsAsync(endpoints, leftId);
+        RebuildDeviceChips();
+        ShowToast("Panes Swapped", iconGlyph: "\uE8AB", accentColor: "#3B82F6");
     }
 
     public async Task AddCustomFolderAsync(PaneViewModel pane)
     {
+        SetActivePane(pane);
         var folder = FolderPickerHandler?.Invoke();
         if (string.IsNullOrWhiteSpace(folder)) return;
 
@@ -818,15 +1341,23 @@ public sealed class MainViewModel : ObservableObject
         var otherPane = ReferenceEquals(pane, LeftPane) ? RightPane : LeftPane;
         await pane.SetAvailableEndpointsAsync(endpoints, addedId);
         await otherPane.SetAvailableEndpointsAsync(endpoints, otherPane.SelectedEndpoint?.Id);
+        RebuildDeviceChips();
+        ShowToast("Folder Pinned", Path.GetFileName(folder), "\uE8F4", "#3B82F6");
     }
 
     public async Task EjectDriveAsync(PaneViewModel pane)
     {
         if (pane.SelectedEndpoint?.Drive is not { } drive) return;
+        await EjectDriveModelAsync(drive);
+    }
+
+    public async Task EjectDriveModelAsync(DriveInfoModel drive)
+    {
         try
         {
             await _deviceManager.DriveMonitor.EjectDriveAsync(drive);
             await RescanAsync();
+            ShowToast("Safely Ejected", drive.Name, "\uE894", "#10B981");
         }
         catch (Exception ex)
         {
@@ -836,6 +1367,7 @@ public sealed class MainViewModel : ObservableObject
 
     public async Task CreateFolderAsync(PaneViewModel pane)
     {
+        SetActivePane(pane);
         if (pane.CurrentLocation is not { } loc || !pane.CanModifyFilesystem) return;
         var name = InputPromptHandler?.Invoke("New Folder", "Enter folder name:", "New Folder");
         if (string.IsNullOrWhiteSpace(name)) return;
@@ -844,6 +1376,7 @@ public sealed class MainViewModel : ObservableObject
         {
             await _transferService.CreateFolderAsync(loc, name);
             await pane.RefreshAsync();
+            ShowToast("Folder Created", name, "\uE8F4", "#10B981");
         }
         catch (Exception ex)
         {
@@ -853,6 +1386,7 @@ public sealed class MainViewModel : ObservableObject
 
     public async Task RenameSelectedAsync(PaneViewModel pane)
     {
+        SetActivePane(pane);
         if (pane.CurrentLocation is not { } parent || pane.SelectedEntries.Count != 1 || !pane.CanModifyFilesystem) return;
         var target = pane.SelectedEntries[0];
         var newName = InputPromptHandler?.Invoke("Rename", $"Rename '{target.Name}' to:", target.Name);
@@ -862,6 +1396,7 @@ public sealed class MainViewModel : ObservableObject
         {
             await _transferService.RenameAsync(target, parent, newName);
             await pane.RefreshAsync();
+            ShowToast("Item Renamed", newName, "\uE70F", "#10B981");
         }
         catch (Exception ex)
         {
@@ -871,6 +1406,7 @@ public sealed class MainViewModel : ObservableObject
 
     public async Task DeleteSelectedAsync(PaneViewModel pane)
     {
+        SetActivePane(pane);
         if (pane.CurrentLocation is not { } parent || pane.SelectedEntries.Count == 0 || !pane.CanModifyFilesystem) return;
         var count = pane.SelectedEntries.Count;
         var label = count == 1 ? $"'{pane.SelectedEntries[0].Name}'" : $"{count} selected items";
@@ -884,6 +1420,7 @@ public sealed class MainViewModel : ObservableObject
         {
             await _transferService.DeleteAsync(pane.SelectedEntries, parent, permanentIfNeeded: true);
             await pane.RefreshAsync();
+            ShowToast("Deleted", label, "\uE74D", "#3B82F6");
         }
         catch (Exception ex)
         {
@@ -893,6 +1430,7 @@ public sealed class MainViewModel : ObservableObject
 
     public void OpenEntry(PaneViewModel pane, BrowserEntryViewModel entryVm)
     {
+        SetActivePane(pane);
         if (entryVm.IsDirectory)
         {
             _ = pane.NavigateToAsync(entryVm.Entry.Location);
@@ -912,28 +1450,102 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public Task TransferBetweenPanesAsync(PaneViewModel source, PaneViewModel dest, IReadOnlyList<BrowserEntry> entries, TransferMode mode)
+    public void CopyActivePathToClipboard()
     {
-        return ExecuteTransferAsync(entries, source, dest, mode);
+        var path = InspectorPathText;
+        if (string.IsNullOrWhiteSpace(path) || path == "--") return;
+        Clipboard.SetText(path);
+        ShowToast("Path Copied", path, "\uE8C8", "#3B82F6");
     }
 
-    public async Task DropExternalFilesAsync(PaneViewModel targetPane, string[] localPaths, TransferMode mode)
+    public void RevealActiveSelectionInExplorer()
+    {
+        var firstLocal = ActivePane.SelectedEntries.FirstOrDefault(e => e.Location.IsLocal);
+        if (firstLocal is null) return;
+        try
+        {
+            Process.Start("explorer.exe", $"/select,\"{firstLocal.Location.Path}\"");
+        }
+        catch (Exception ex)
+        {
+            AlertHandler?.Invoke("Explorer Failed", ex.Message);
+        }
+    }
+
+    public Task TransferBetweenPanesAsync(
+        PaneViewModel source,
+        PaneViewModel dest,
+        IReadOnlyList<BrowserEntry> entries,
+        TransferMode mode,
+        RemoteLocation? destinationOverride = null)
+    {
+        if (source.SelectedEndpoint is not { } srcEp
+            || source.CurrentLocation is not { } srcParent
+            || dest.SelectedEndpoint is not { } dstEp
+            || (destinationOverride ?? dest.CurrentLocation) is not { } dstDir)
+        {
+            return Task.CompletedTask;
+        }
+        return ExecuteTransferAsync(entries, srcEp, srcParent, dest, dstEp, dstDir, mode);
+    }
+
+    public async Task DropOntoEndpointAsync(
+        PaneViewModel sourcePane,
+        StorageEndpoint destEndpoint,
+        IReadOnlyList<BrowserEntry> entries,
+        TransferMode mode)
+    {
+        if (sourcePane.SelectedEndpoint is not { } srcEp
+            || sourcePane.CurrentLocation is not { } srcParent
+            || destEndpoint.IsReadOnly
+            || destEndpoint.RequiresAttention)
+        {
+            return;
+        }
+
+        await ExecuteTransferAsync(entries, srcEp, srcParent, null, destEndpoint, destEndpoint.RootLocation, mode);
+    }
+
+    public async Task DropExternalFilesAsync(
+        PaneViewModel targetPane,
+        string[] localPaths,
+        TransferMode mode,
+        RemoteLocation? destinationOverride = null)
     {
         if (targetPane.SelectedEndpoint is not { } destEp
-            || targetPane.CurrentLocation is not { } destLoc
+            || (destinationOverride ?? targetPane.CurrentLocation) is not { } destLoc
             || destEp.IsReadOnly
             || destEp.RequiresAttention)
         {
             return;
         }
 
-        var syntheticEntries = new List<BrowserEntry>();
+        var syntheticEntries = BuildSyntheticEntries(localPaths);
+        if (syntheticEntries.Count == 0) return;
+
+        var fakePc = StorageEndpoint.WindowsHome();
+        await ExecuteTransferAsync(syntheticEntries, fakePc, fakePc.RootLocation, targetPane, destEp, destLoc, mode);
+    }
+
+    public async Task DropExternalFilesOntoEndpointAsync(StorageEndpoint destEndpoint, string[] localPaths, TransferMode mode)
+    {
+        if (destEndpoint.IsReadOnly || destEndpoint.RequiresAttention) return;
+        var syntheticEntries = BuildSyntheticEntries(localPaths);
+        if (syntheticEntries.Count == 0) return;
+
+        var fakePc = StorageEndpoint.WindowsHome();
+        await ExecuteTransferAsync(syntheticEntries, fakePc, fakePc.RootLocation, null, destEndpoint, destEndpoint.RootLocation, mode);
+    }
+
+    private static List<BrowserEntry> BuildSyntheticEntries(string[] localPaths)
+    {
+        var list = new List<BrowserEntry>();
         foreach (var p in localPaths)
         {
             if (Directory.Exists(p))
             {
                 var di = new DirectoryInfo(p);
-                syntheticEntries.Add(new BrowserEntry
+                list.Add(new BrowserEntry
                 {
                     Id = p,
                     Name = di.Name,
@@ -946,7 +1558,7 @@ public sealed class MainViewModel : ObservableObject
             else if (File.Exists(p))
             {
                 var fi = new FileInfo(p);
-                syntheticEntries.Add(new BrowserEntry
+                list.Add(new BrowserEntry
                 {
                     Id = p,
                     Name = fi.Name,
@@ -957,28 +1569,12 @@ public sealed class MainViewModel : ObservableObject
                 });
             }
         }
-
-        if (syntheticEntries.Count == 0) return;
-
-        var fakePc = StorageEndpoint.WindowsHome();
-        await ExecuteTransferAsync(syntheticEntries, fakePc, fakePc.RootLocation, targetPane, destEp, destLoc, mode);
+        return list;
     }
 
     private Task StartPaneTransferAsync(PaneViewModel source, PaneViewModel dest, TransferMode mode)
     {
-        return ExecuteTransferAsync(source.SelectedEntries.ToList(), source, dest, mode);
-    }
-
-    private Task ExecuteTransferAsync(IReadOnlyList<BrowserEntry> entries, PaneViewModel source, PaneViewModel dest, TransferMode mode)
-    {
-        if (source.SelectedEndpoint is not { } srcEp
-            || source.CurrentLocation is not { } srcParent
-            || dest.SelectedEndpoint is not { } dstEp
-            || dest.CurrentLocation is not { } dstDir)
-        {
-            return Task.CompletedTask;
-        }
-        return ExecuteTransferAsync(entries, srcEp, srcParent, dest, dstEp, dstDir, mode);
+        return TransferBetweenPanesAsync(source, dest, source.SelectedEntries.ToList(), mode);
     }
 
     private async Task ExecuteTransferAsync(
@@ -1057,26 +1653,32 @@ public sealed class MainViewModel : ObservableObject
             job.CurrentFileName = skipped > 0
                 ? $"Completed {completed}, skipped {skipped}"
                 : $"Transferred {completed} file{(completed == 1 ? "" : "s")}";
+
+            ShowToast(
+                skipped > 0 ? "Transfer Done (with skips)" : "Transfer Complete",
+                $"{completed} file{(completed == 1 ? "" : "s")} -> {destinationEndpoint.Name}",
+                skipped > 0 ? "\uE7BA" : "\uE73E",
+                skipped > 0 ? "#F59E0B" : "#10B981");
         }
         catch (OperationCanceledException)
         {
             job.State = TransferState.Cancelled;
             job.CurrentFileName = "Transfer cancelled";
+            ShowToast("Transfer Cancelled", "", "\uE711", "#3B82F6");
         }
         catch (Exception ex)
         {
             job.State = TransferState.Failed;
             job.ErrorMessage = ex.Message;
             job.CurrentFileName = "Transfer failed";
+            ShowToast("Transfer Failed", ex.Message, "\uE783", "#EF4444");
         }
         finally
         {
             RelayCommand.RaiseCanExecuteChanged();
             await LeftPane.RefreshAsync();
-            if (!ReferenceEquals(destinationPaneToRefresh, LeftPane))
-            {
-                await RightPane.RefreshAsync();
-            }
+            await RightPane.RefreshAsync();
+            RefreshInspectorProperties();
         }
     }
 
@@ -1088,6 +1690,26 @@ public sealed class MainViewModel : ObservableObject
             {
                 Jobs.RemoveAt(i);
             }
+        }
+        RelayCommand.RaiseCanExecuteChanged();
+    }
+
+    private void PauseAllJobs()
+    {
+        foreach (var j in Jobs.Where(j => j.CanPause))
+        {
+            j.Control.Pause();
+            j.State = TransferState.Paused;
+        }
+        RelayCommand.RaiseCanExecuteChanged();
+    }
+
+    private void CancelAllJobs()
+    {
+        foreach (var j in Jobs.Where(j => j.CanCancel))
+        {
+            j.Control.Cancel();
+            j.State = TransferState.Cancelled;
         }
         RelayCommand.RaiseCanExecuteChanged();
     }

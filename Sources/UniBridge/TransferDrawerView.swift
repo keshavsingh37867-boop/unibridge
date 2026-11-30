@@ -4,39 +4,81 @@ import SwiftUI
 struct TransferDrawerView: View {
     @ObservedObject var state: AppState
 
+    private var hasRunningOrPaused: Bool {
+        state.jobs.contains { $0.status.isActive }
+    }
+
+    private var hasActiveTransferring: Bool {
+        state.jobs.contains { $0.status == .transferring || $0.status == .preparing }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         state.showTransferQueue.toggle()
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Image(systemName: state.showTransferQueue ? "chevron.down" : "chevron.up")
                             .font(.caption.weight(.bold))
-                        Image(systemName: "arrow.left.arrow.right.circle.fill")
+                            .foregroundStyle(.secondary)
+                        Image(systemName: state.activeJobCount > 0 ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.left.arrow.right.circle.fill")
                             .foregroundStyle(state.activeJobCount > 0 ? Color.accentColor : Color.secondary)
+                            .symbolEffect(.pulse, isActive: state.activeJobCount > 0)
                         Text("Transfers")
                             .font(.subheadline.weight(.semibold))
+
                         if state.activeJobCount > 0 {
                             Text("\(state.activeJobCount) active")
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 7)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.16))
+                                .background(Color.accentColor.opacity(0.18))
                                 .foregroundStyle(Color.accentColor)
+                                .clipShape(Capsule())
+                        } else if !state.jobs.isEmpty {
+                            Text("\(state.jobs.count)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.16))
+                                .foregroundStyle(.secondary)
                                 .clipShape(Capsule())
                         }
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 Spacer()
 
+                if hasActiveTransferring {
+                    Button {
+                        state.pauseAllJobs()
+                    } label: {
+                        Label("Pause All", systemImage: "pause.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                if hasRunningOrPaused {
+                    Button(role: .destructive) {
+                        state.cancelAllJobs()
+                    } label: {
+                        Label("Cancel All", systemImage: "xmark")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
                 if state.jobs.contains(where: { $0.status.isTerminal }) {
-                    Button("Clear Completed") {
-                        state.clearCompletedJobs()
+                    Button("Clear Finished") {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            state.clearCompletedJobs()
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -52,7 +94,7 @@ struct TransferDrawerView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "tray")
                             .foregroundStyle(.tertiary)
-                        Text("No transfers yet — pick devices in both panes, select files, and click Copy/Move or drag & drop.")
+                        Text("Drag files onto a pane, folder, or device chip above — or select items and press Copy / Move.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -77,7 +119,7 @@ struct TransferDrawerView: View {
                         }
                         .padding(10)
                     }
-                    .frame(maxHeight: 165)
+                    .frame(maxHeight: 172)
                 }
             }
         }
@@ -96,11 +138,24 @@ private struct TransferJobRow: View {
     let onCancel: () -> Void
     let onRevealDestination: () -> Void
 
+    @StateObject private var hoverState = UIStateBox(false)
+    private var isHovered: Bool { hoverState.value }
+
+    private var accentColor: Color {
+        switch job.status {
+        case .completed: return .green
+        case .completedWithSkips, .paused: return .orange
+        case .failed: return .red
+        case .cancelled: return .secondary
+        default: return .accentColor
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.right.circle.fill")
-                    .foregroundStyle(Color.accentColor)
+                Image(systemName: job.status.isActive ? "arrow.right.circle.fill" : (job.status == .completed ? "checkmark.circle.fill" : "exclamationmark.circle.fill"))
+                    .foregroundStyle(accentColor)
 
                 Text(job.title)
                     .font(.callout.weight(.medium))
@@ -145,11 +200,12 @@ private struct TransferJobRow: View {
                     Button {
                         onRevealDestination()
                     } label: {
-                        Image(systemName: "folder")
+                        Label("Show", systemImage: "folder")
+                            .font(.caption)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Show Destination in Finder")
+                    .help("Show Destination Folder in Finder")
                 }
             }
 
@@ -192,12 +248,15 @@ private struct TransferJobRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isHovered ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .windowBackgroundColor))
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+                .stroke(accentColor.opacity(isHovered ? 0.35 : 0.16), lineWidth: 1)
         )
+        .onHover { hoverState.value = $0 }
     }
 
     @ViewBuilder

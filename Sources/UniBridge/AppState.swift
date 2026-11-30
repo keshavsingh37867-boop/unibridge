@@ -36,6 +36,84 @@ public struct DeletePromptState: Identifiable {
     public let isRemoteOrRemovable: Bool
 }
 
+public enum EntryCategory: String, CaseIterable, Identifiable, Sendable {
+    case all = "All"
+    case folders = "Folders"
+    case images = "Images"
+    case videos = "Videos"
+    case audio = "Audio"
+    case documents = "Docs"
+    case archives = "Archives"
+
+    public var id: String { rawValue }
+
+    public var sfSymbolName: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .folders: return "folder.fill"
+        case .images: return "photo.fill"
+        case .videos: return "film.fill"
+        case .audio: return "music.note"
+        case .documents: return "doc.text.fill"
+        case .archives: return "archivebox.fill"
+        }
+    }
+
+    public func matches(_ entry: BrowserEntry) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .folders:
+            return entry.isDirectory && !entry.isPackage
+        case .images:
+            return !entry.isDirectory && Self.imageExts.contains(entry.fileExtension)
+        case .videos:
+            return !entry.isDirectory && Self.videoExts.contains(entry.fileExtension)
+        case .audio:
+            return !entry.isDirectory && Self.audioExts.contains(entry.fileExtension)
+        case .documents:
+            return !entry.isDirectory && Self.docExts.contains(entry.fileExtension)
+        case .archives:
+            return !entry.isDirectory && Self.archiveExts.contains(entry.fileExtension)
+        }
+    }
+
+    private static let imageExts: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tiff", "svg", "raw", "dng"]
+    private static let videoExts: Set<String> = ["mp4", "mov", "mkv", "avi", "webm", "m4v", "wmv", "flv"]
+    private static let audioExts: Set<String> = ["mp3", "wav", "flac", "aac", "m4a", "ogg", "wma", "aiff"]
+    private static let docExts: Set<String> = ["pdf", "doc", "docx", "txt", "md", "rtf", "csv", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "json", "xml", "yaml"]
+    private static let archiveExts: Set<String> = ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "dmg", "iso", "apk", "ipa"]
+}
+
+public enum PaneViewMode: String, CaseIterable, Sendable {
+    case list = "List"
+    case grid = "Grid"
+}
+
+public struct ToastState: Identifiable, Equatable, Sendable {
+    public enum Style: Sendable {
+        case info
+        case success
+        case warning
+        case error
+    }
+
+    public let id = UUID()
+    public let title: String
+    public let subtitle: String?
+    public let icon: String
+    public let style: Style
+}
+
+@MainActor
+public final class UIStateBox<Value>: ObservableObject {
+    @Published public var value: Value
+
+    public init(_ value: Value) {
+        self.value = value
+    }
+}
+
 public struct PaneModel {
     public var selectedEndpointID: String?
     public var currentLocation: RemoteLocation?
@@ -44,6 +122,9 @@ public struct PaneModel {
     public var searchText: String = ""
     public var sortField: SortField = .name
     public var sortAscending: Bool = true
+    public var viewMode: PaneViewMode = .list
+    public var categoryFilter: EntryCategory = .all
+    public var dropTargetFolderID: String?
     public var errorMessage: String?
     public var isLoading: Bool = false
     public var isDropTargeted: Bool = false
@@ -59,6 +140,7 @@ public final class AppState: ObservableObject {
 
     @Published public var leftPane = PaneModel()
     @Published public var rightPane = PaneModel()
+    @Published public var activePane: PaneSide = .left
 
     @Published public var showHiddenFiles: Bool = false
     @Published public var conflictPolicy: ConflictPolicy = .ask
@@ -69,13 +151,16 @@ public final class AppState: ObservableObject {
     @Published public var namePromptText: String = ""
     @Published public var deletePrompt: DeletePromptState?
     @Published public var alertMessage: String?
+    @Published public var toast: ToastState?
     @Published public var isEjecting: Bool = false
     @Published public var showTransferQueue: Bool = true
+    @Published public var showInspector: Bool = false
 
     public var activeInternalDrag: (pane: PaneSide, entries: [BrowserEntry])?
 
     private var controls: [UUID: TransferControl] = [:]
     private var cancellables: Set<AnyCancellable> = []
+    private var toastDismissTask: Task<Void, Never>?
 
     public init() {
         self.transferService = UnifiedTransferService(
@@ -145,8 +230,105 @@ public final class AppState: ObservableObject {
     public func filteredEntries(for side: PaneSide) -> [BrowserEntry] {
         let model = pane(side)
         let q = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return model.entries }
-        return model.entries.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        return model.entries.filter { entry in
+            guard model.categoryFilter.matches(entry) else { return false }
+            guard !q.isEmpty else { return true }
+            return entry.name.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    public func categoryCount(_ category: EntryCategory, in side: PaneSide) -> Int {
+        let model = pane(side)
+        let q = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.entries.filter { entry in
+            guard category.matches(entry) else { return false }
+            guard !q.isEmpty else { return true }
+            return entry.name.localizedCaseInsensitiveContains(q)
+        }.count
+    }
+
+    public func selectedEntries(for side: PaneSide) -> [BrowserEntry] {
+        orderedSelection(in: side)
+    }
+
+    public func setActivePane(_ side: PaneSide) {
+        if activePane != side {
+            activePane = side
+        }
+    }
+
+    public func setViewMode(_ mode: PaneViewMode, in side: PaneSide) {
+        activePane = side
+        updatePane(side) { $0.viewMode = mode }
+    }
+
+    public func setCategoryFilter(_ category: EntryCategory, in side: PaneSide) {
+        activePane = side
+        updatePane(side) {
+            $0.categoryFilter = category
+            let valid = Set($0.entries.filter { category.matches($0) }.map(\.id))
+            $0.selection = $0.selection.intersection(valid)
+        }
+    }
+
+    public func setDropTargetFolder(_ folderID: String?, in side: PaneSide) {
+        if pane(side).dropTargetFolderID != folderID {
+            updatePane(side) { $0.dropTargetFolderID = folderID }
+        }
+    }
+
+    public func selectAll(in side: PaneSide) {
+        activePane = side
+        let ids = Set(filteredEntries(for: side).map(\.id))
+        updatePane(side) { $0.selection = ids }
+    }
+
+    public func invertSelection(in side: PaneSide) {
+        activePane = side
+        let visibleIDs = Set(filteredEntries(for: side).map(\.id))
+        updatePane(side) { $0.selection = visibleIDs.subtracting($0.selection) }
+    }
+
+    public func copyPathToClipboard(_ entry: BrowserEntry) {
+        let path = entry.localURL?.path ?? entry.location.displayPath
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(path, forType: .string)
+        showToast("Path Copied", subtitle: path, icon: "doc.on.clipboard.fill", style: .info)
+    }
+
+    public func showToast(
+        _ title: String,
+        subtitle: String? = nil,
+        icon: String = "checkmark.circle.fill",
+        style: ToastState.Style = .success
+    ) {
+        toastDismissTask?.cancel()
+        toast = ToastState(title: title, subtitle: subtitle, icon: icon, style: style)
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.2))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.toast = nil
+            }
+        }
+    }
+
+    public func dismissToast() {
+        toastDismissTask?.cancel()
+        toast = nil
+    }
+
+    public func pauseAllJobs() {
+        for job in jobs where job.status == .transferring || job.status == .preparing {
+            togglePause(jobID: job.id)
+        }
+    }
+
+    public func cancelAllJobs() {
+        for job in jobs where job.status.isActive {
+            cancelJob(jobID: job.id)
+        }
     }
 
     public func canGoBack(_ side: PaneSide) -> Bool {
@@ -266,11 +448,14 @@ public final class AppState: ObservableObject {
     }
 
     public func selectEndpoint(_ endpoint: StorageEndpoint, in side: PaneSide) {
+        activePane = side
         updatePane(side) {
             $0.selectedEndpointID = endpoint.id
             $0.currentLocation = endpoint.rootLocation
             $0.selection = []
             $0.searchText = ""
+            $0.categoryFilter = .all
+            $0.dropTargetFolderID = nil
             $0.history = [endpoint.rootLocation]
             $0.historyIndex = 0
             $0.lastClickedID = nil
@@ -283,7 +468,9 @@ public final class AppState: ObservableObject {
         let oldLeft = leftPane
         leftPane = rightPane
         rightPane = oldLeft
+        activePane = activePane.other
         refreshAll()
+        showToast("Panes Swapped", icon: "arrow.left.arrow.right", style: .info)
     }
 
     public func rescanDevices() {
@@ -291,11 +478,23 @@ public final class AppState: ObservableObject {
             await deviceManager.refreshNow()
             refreshPane(.left)
             refreshPane(.right)
+            let count = endpoints.filter { $0.platform != .macOS }.count
+            showToast(
+                "Devices Refreshed",
+                subtitle: count == 0 ? "No external devices detected" : "\(count) external endpoint\(count == 1 ? "" : "s") ready",
+                icon: "arrow.clockwise.circle.fill",
+                style: .info
+            )
         }
     }
 
     public func ejectPendrive(in side: PaneSide) {
-        guard let ep = endpoint(for: side), let drive = ep.driveInfo else { return }
+        guard let ep = endpoint(for: side) else { return }
+        ejectEndpoint(ep)
+    }
+
+    public func ejectEndpoint(_ ep: StorageEndpoint) {
+        guard let drive = ep.driveInfo else { return }
         if activeJobCount > 0 {
             alertMessage = "A transfer is currently running. Finish or cancel it before ejecting '\(drive.name)'."
             return
@@ -305,6 +504,7 @@ public final class AppState: ObservableObject {
             defer { isEjecting = false }
             do {
                 try await deviceManager.ejectDrive(drive)
+                showToast("Safely Ejected", subtitle: drive.name, icon: "eject.circle.fill", style: .success)
             } catch {
                 alertMessage = error.localizedDescription
             }
@@ -486,6 +686,7 @@ public final class AppState: ObservableObject {
     // MARK: - Selection & Row Click
 
     public func handleRowClick(entry: BrowserEntry, side: PaneSide, modifiers: NSEvent.ModifierFlags) {
+        activePane = side
         let visible = filteredEntries(for: side)
         var sel = pane(side).selection
         let anchor = pane(side).lastClickedID
@@ -516,10 +717,12 @@ public final class AppState: ObservableObject {
     }
 
     public func clearSelection(_ side: PaneSide) {
+        activePane = side
         updatePane(side) { $0.selection = [] }
     }
 
     public func openEntry(_ entry: BrowserEntry, in side: PaneSide) {
+        activePane = side
         if entry.isDirectory && !entry.isPackage {
             navigate(side: side, to: entry.location)
         } else if let localURL = entry.localURL {
@@ -539,6 +742,7 @@ public final class AppState: ObservableObject {
     // MARK: - Folder / Rename / Delete
 
     public func promptNewFolder(in side: PaneSide) {
+        activePane = side
         guard let loc = pane(side).currentLocation,
               let ep = endpoint(for: side)
         else { return }
@@ -552,6 +756,7 @@ public final class AppState: ObservableObject {
     }
 
     public func promptRename(entry: BrowserEntry, in side: PaneSide) {
+        activePane = side
         guard let loc = pane(side).currentLocation,
               let ep = endpoint(for: side)
         else { return }
@@ -574,10 +779,16 @@ public final class AppState: ObservableObject {
                 switch prompt.kind {
                 case .newFolder(let side, let location):
                     try await self.transferService.createFolder(named: enteredName, in: location)
-                    await MainActor.run { self.refreshPane(side) }
+                    await MainActor.run {
+                        self.refreshPane(side)
+                        self.showToast("Folder Created", subtitle: enteredName, icon: "folder.badge.plus", style: .success)
+                    }
                 case .rename(let side, let parent, let entry):
                     try await self.transferService.rename(entry: entry, in: parent, to: enteredName)
-                    await MainActor.run { self.refreshPane(side) }
+                    await MainActor.run {
+                        self.refreshPane(side)
+                        self.showToast("Item Renamed", subtitle: enteredName, icon: "pencil.circle.fill", style: .success)
+                    }
                 }
             } catch {
                 await MainActor.run { self.alertMessage = error.localizedDescription }
@@ -586,6 +797,7 @@ public final class AppState: ObservableObject {
     }
 
     public func requestDelete(entries: [BrowserEntry], in side: PaneSide) {
+        activePane = side
         guard !entries.isEmpty,
               let loc = pane(side).currentLocation,
               let ep = endpoint(for: side)
@@ -605,6 +817,7 @@ public final class AppState: ObservableObject {
 
     public func confirmDelete(_ prompt: DeletePromptState) {
         deletePrompt = nil
+        let count = prompt.entries.count
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -613,7 +826,14 @@ public final class AppState: ObservableObject {
                     from: prompt.parent,
                     permanentlyIfTrashUnavailable: prompt.isRemoteOrRemovable
                 )
-                await MainActor.run { self.refreshPane(prompt.pane) }
+                await MainActor.run {
+                    self.refreshPane(prompt.pane)
+                    self.showToast(
+                        "Deleted \(count) item\(count == 1 ? "" : "s")",
+                        icon: "trash.circle.fill",
+                        style: .info
+                    )
+                }
             } catch {
                 await MainActor.run { self.alertMessage = error.localizedDescription }
             }
@@ -627,17 +847,96 @@ public final class AppState: ObservableObject {
         transfer(entries: selected, from: sourceSide, to: destSide, mode: mode)
     }
 
-    public func transfer(entries: [BrowserEntry], from sourceSide: PaneSide, to destSide: PaneSide, mode: TransferMode) {
+    public func transfer(
+        entries: [BrowserEntry],
+        from sourceSide: PaneSide,
+        to destSide: PaneSide,
+        destinationOverride: RemoteLocation? = nil,
+        mode: TransferMode
+    ) {
         guard !entries.isEmpty,
               let sourceEp = endpoint(for: sourceSide),
               let sourceLoc = pane(sourceSide).currentLocation,
               let destEp = endpoint(for: destSide),
-              let destLoc = pane(destSide).currentLocation
+              let destLoc = destinationOverride ?? pane(destSide).currentLocation
         else {
             alertMessage = "Select a valid source and destination device."
             return
         }
 
+        validateAndEnqueue(
+            entries: entries,
+            sourceEp: sourceEp,
+            sourceParent: sourceLoc,
+            destEp: destEp,
+            destDir: destLoc,
+            mode: mode
+        )
+    }
+
+    public func dropOntoEndpoint(
+        entries: [BrowserEntry],
+        from sourceSide: PaneSide,
+        endpoint destEp: StorageEndpoint,
+        mode: TransferMode
+    ) {
+        guard !entries.isEmpty,
+              let sourceEp = endpoint(for: sourceSide),
+              let sourceLoc = pane(sourceSide).currentLocation
+        else { return }
+
+        validateAndEnqueue(
+            entries: entries,
+            sourceEp: sourceEp,
+            sourceParent: sourceLoc,
+            destEp: destEp,
+            destDir: destEp.rootLocation,
+            mode: mode
+        )
+    }
+
+    public func handleFinderDrop(urls: [URL], onto targetSide: PaneSide, destinationOverride: RemoteLocation? = nil) {
+        guard !urls.isEmpty,
+              let destEp = endpoint(for: targetSide),
+              let destLoc = destinationOverride ?? pane(targetSide).currentLocation
+        else { return }
+
+        let entries = buildEntriesFromFinderURLs(urls)
+        let finderEp = StorageEndpoint.macHome()
+        let parentURL = urls[0].deletingLastPathComponent()
+        validateAndEnqueue(
+            entries: entries,
+            sourceEp: finderEp,
+            sourceParent: .local(parentURL),
+            destEp: destEp,
+            destDir: destLoc,
+            mode: .copy
+        )
+    }
+
+    public func handleFinderDrop(urls: [URL], ontoEndpoint destEp: StorageEndpoint) {
+        guard !urls.isEmpty else { return }
+        let entries = buildEntriesFromFinderURLs(urls)
+        let finderEp = StorageEndpoint.macHome()
+        let parentURL = urls[0].deletingLastPathComponent()
+        validateAndEnqueue(
+            entries: entries,
+            sourceEp: finderEp,
+            sourceParent: .local(parentURL),
+            destEp: destEp,
+            destDir: destEp.rootLocation,
+            mode: .copy
+        )
+    }
+
+    private func validateAndEnqueue(
+        entries: [BrowserEntry],
+        sourceEp: StorageEndpoint,
+        sourceParent: RemoteLocation,
+        destEp: StorageEndpoint,
+        destDir: RemoteLocation,
+        mode: TransferMode
+    ) {
         if destEp.requiresAttention {
             alertMessage = destEp.statusMessage ?? "Destination device '\(destEp.name)' is not ready."
             return
@@ -654,29 +953,15 @@ public final class AppState: ObservableObject {
         enqueueTransfer(
             entries: entries,
             sourceEp: sourceEp,
-            sourceParent: sourceLoc,
+            sourceParent: sourceParent,
             destEp: destEp,
-            destDir: destLoc,
+            destDir: destDir,
             mode: mode
         )
     }
 
-    public func handleFinderDrop(urls: [URL], onto targetSide: PaneSide) {
-        guard !urls.isEmpty,
-              let destEp = endpoint(for: targetSide),
-              let destLoc = pane(targetSide).currentLocation
-        else { return }
-
-        if destEp.requiresAttention {
-            alertMessage = destEp.statusMessage ?? "'\(destEp.name)' is not ready."
-            return
-        }
-        if destEp.isReadOnly {
-            alertMessage = "'\(destEp.name)' is read-only and cannot receive files."
-            return
-        }
-
-        let entries: [BrowserEntry] = urls.map { url in
+    private func buildEntriesFromFinderURLs(_ urls: [URL]) -> [BrowserEntry] {
+        urls.map { url in
             let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey])
             let isDir = rv?.isDirectory ?? false
             let isPkg = rv?.isPackage ?? false
@@ -693,17 +978,6 @@ public final class AppState: ObservableObject {
                 location: .local(url)
             )
         }
-
-        let finderEp = StorageEndpoint.macHome()
-        let parentURL = urls[0].deletingLastPathComponent()
-        enqueueTransfer(
-            entries: entries,
-            sourceEp: finderEp,
-            sourceParent: .local(parentURL),
-            destEp: destEp,
-            destDir: destLoc,
-            mode: .copy
-        )
     }
 
     private func enqueueTransfer(
@@ -828,7 +1102,9 @@ public final class AppState: ObservableObject {
     }
 
     private func markJobCompleted(jobID: UUID, filesCompleted: Int, filesSkipped: Int) {
+        var driveName = "destination"
         if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
+            driveName = jobs[idx].driveName
             jobs[idx].filesCompleted = filesCompleted
             jobs[idx].filesSkipped = filesSkipped
             jobs[idx].bytesTransferred = jobs[idx].totalBytes
@@ -840,6 +1116,21 @@ public final class AppState: ObservableObject {
         controls.removeValue(forKey: jobID)
         refreshPane(.left)
         refreshPane(.right)
+        if filesSkipped > 0 {
+            showToast(
+                "Transfer Completed with Skips",
+                subtitle: "\(filesCompleted) transferred, \(filesSkipped) skipped -> \(driveName)",
+                icon: "exclamationmark.circle.fill",
+                style: .warning
+            )
+        } else {
+            showToast(
+                "Transfer Complete",
+                subtitle: "\(filesCompleted) file\(filesCompleted == 1 ? "" : "s") -> \(driveName)",
+                icon: "checkmark.circle.fill",
+                style: .success
+            )
+        }
     }
 
     private func markJobCancelled(jobID: UUID) {
@@ -852,6 +1143,7 @@ public final class AppState: ObservableObject {
         controls.removeValue(forKey: jobID)
         refreshPane(.left)
         refreshPane(.right)
+        showToast("Transfer Cancelled", icon: "slash.circle.fill", style: .info)
     }
 
     private func markJobFailed(jobID: UUID, message: String) {
@@ -864,6 +1156,7 @@ public final class AppState: ObservableObject {
         controls.removeValue(forKey: jobID)
         refreshPane(.left)
         refreshPane(.right)
+        showToast("Transfer Failed", subtitle: message, icon: "exclamationmark.triangle.fill", style: .error)
     }
 
     private func askUserConflict(prompt: ConflictPrompt) async -> (ConflictResolution, Bool) {

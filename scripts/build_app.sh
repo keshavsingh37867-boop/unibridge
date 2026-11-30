@@ -109,7 +109,7 @@ if [[ -n "${CLANG_MODULE_CACHE_PATH:-}" ]]; then
   SWIFT_INTERP_ARGS+=(-module-cache-path "$CLANG_MODULE_CACHE_PATH")
 fi
 
-swift "${SWIFT_INTERP_ARGS[@]}" - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT'
+swift "${SWIFT_INTERP_ARGS[@]+"${SWIFT_INTERP_ARGS[@]}"}" - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT'
 import AppKit
 import Foundation
 

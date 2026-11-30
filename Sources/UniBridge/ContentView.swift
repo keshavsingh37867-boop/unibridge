@@ -1,25 +1,49 @@
-import UniBridgeCore
+import AppKit
 import SwiftUI
+import UniBridgeCore
 
 struct ContentView: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        VStack(spacing: 10) {
-            topToolbar
+        ZStack(alignment: .top) {
+            VStack(spacing: 10) {
+                topToolbar
 
-            HStack(spacing: 10) {
-                DevicePaneView(state: state, side: .left)
-                centerTransferStrip
-                DevicePaneView(state: state, side: .right)
+                DeviceStripView(state: state)
+
+                HStack(spacing: 10) {
+                    DevicePaneView(state: state, side: .left)
+                    centerTransferStrip
+                    DevicePaneView(state: state, side: .right)
+
+                    if state.showInspector {
+                        InspectorView(state: state)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                TransferDrawerView(state: state)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(12)
 
-            TransferDrawerView(state: state)
+            if let toast = state.toast {
+                ToastBannerView(toast: toast) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        state.dismissToast()
+                    }
+                }
+                .padding(.top, 54)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(50)
+            }
         }
-        .padding(12)
-        .frame(minWidth: 1080, minHeight: 700)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.toast?.id)
+        .animation(.easeInOut(duration: 0.18), value: state.showInspector)
+        .frame(minWidth: 1120, minHeight: 720)
         .background(Color(nsColor: .underPageBackgroundColor))
+        .background(KeyShortcutBridge(state: state))
         .sheet(item: $state.activeConflict) { conflict in
             ConflictResolutionSheet(
                 conflict: conflict,
@@ -69,7 +93,7 @@ struct ContentView: View {
     private var topToolbar: some View {
         let externalCount = state.endpoints.filter { $0.platform != .macOS }.count
 
-        return HStack(spacing: 12) {
+        return HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "externaldrive.fill.badge.checkmark")
                     .font(.title2)
@@ -109,7 +133,7 @@ struct ContentView: View {
                 Label("Swap Panes", systemImage: "arrow.left.arrow.right")
             }
             .buttonStyle(.bordered)
-            .help("Swap left and right device panes")
+            .help("Swap left and right device panes (Cmd+Shift+S)")
 
             Menu {
                 Picker("If File Exists", selection: $state.conflictPolicy) {
@@ -130,7 +154,13 @@ struct ContentView: View {
                 Label("Hidden", systemImage: state.showHiddenFiles ? "eye.fill" : "eye.slash")
             }
             .toggleStyle(.button)
-            .help("Show or hide hidden files")
+            .help("Show or hide hidden files (Cmd+Shift+.)")
+
+            Toggle(isOn: $state.showInspector) {
+                Label("Inspector", systemImage: "sidebar.right")
+            }
+            .toggleStyle(.button)
+            .help("Toggle File Inspector & Preview (Cmd+I or Space)")
 
             Button {
                 state.rescanDevices()
@@ -141,7 +171,8 @@ struct ContentView: View {
                     Label("Rescan", systemImage: "arrow.clockwise")
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
+            .help("Rescan USB, Android, and iOS devices (Cmd+R)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -177,15 +208,19 @@ struct ContentView: View {
                             .font(.caption.weight(.semibold))
                         if leftSelected > 0 {
                             Text("\(leftSelected)")
-                                .font(.caption2)
-                                .opacity(0.85)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.white.opacity(0.22))
+                                .clipShape(Capsule())
                         }
                     }
-                    .frame(width: 74, height: 58)
+                    .frame(width: 74, height: 60)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
                 .disabled(!state.canTransferLeftToRight)
+                .help("Copy selected files from Left Pane to Right Pane")
 
                 Button {
                     state.transferSelected(from: .left, to: .right, mode: .move)
@@ -201,6 +236,7 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
                 .tint(.orange)
                 .disabled(!state.canTransferLeftToRight || leftReadOnly)
+                .help("Move selected files from Left Pane to Right Pane")
             }
 
             Divider()
@@ -221,15 +257,19 @@ struct ContentView: View {
                             .font(.caption.weight(.semibold))
                         if rightSelected > 0 {
                             Text("\(rightSelected)")
-                                .font(.caption2)
-                                .opacity(0.85)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.white.opacity(0.22))
+                                .clipShape(Capsule())
                         }
                     }
-                    .frame(width: 74, height: 58)
+                    .frame(width: 74, height: 60)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
                 .disabled(!state.canTransferRightToLeft)
+                .help("Copy selected files from Right Pane to Left Pane")
 
                 Button {
                     state.transferSelected(from: .right, to: .left, mode: .move)
@@ -245,11 +285,141 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
                 .tint(.orange)
                 .disabled(!state.canTransferRightToLeft || rightReadOnly)
+                .help("Move selected files from Right Pane to Left Pane")
             }
 
             Spacer()
         }
         .padding(.vertical, 8)
+    }
+}
+
+private struct ToastBannerView: View {
+    let toast: ToastState
+    let onDismiss: () -> Void
+
+    private var tint: Color {
+        switch toast.style {
+        case .success: return .green
+        case .info: return .blue
+        case .warning: return .orange
+        case .error: return .red
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: toast.icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(toast.title)
+                    .font(.callout.weight(.semibold))
+                if let sub = toast.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.ultraThickMaterial)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(tint.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+    }
+}
+
+private struct KeyShortcutBridge: NSViewRepresentable {
+    let state: AppState
+
+    func makeNSView(context: Context) -> KeyMonitorNSView {
+        let view = KeyMonitorNSView()
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ nsView: KeyMonitorNSView, context: Context) {
+        nsView.state = state
+    }
+}
+
+@MainActor
+private final class KeyMonitorNSView: NSView {
+    weak var state: AppState?
+    private nonisolated(unsafe) var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let state = self.state else { return event }
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    return event
+                }
+                if state.activeConflict != nil || state.namePrompt != nil || state.deletePrompt != nil {
+                    return event
+                }
+
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if event.keyCode == 49 && mods.isEmpty {
+                    // Spacebar: toggle Inspector / Preview
+                    state.showInspector.toggle()
+                    return nil
+                }
+                if event.keyCode == 36 && mods.isEmpty {
+                    // Return: open selected item if single selection
+                    let sel = state.selectedEntries(for: state.activePane)
+                    if sel.count == 1, let first = sel.first {
+                        state.openEntry(first, in: state.activePane)
+                        return nil
+                    }
+                }
+                if event.keyCode == 51 && mods.isEmpty {
+                    // Backspace: delete selected items if any, else go up
+                    let sel = state.selectedEntries(for: state.activePane)
+                    if !sel.isEmpty {
+                        state.requestDelete(entries: sel, in: state.activePane)
+                    } else if state.canGoUp(state.activePane) {
+                        state.goUp(state.activePane)
+                    }
+                    return nil
+                }
+                if event.keyCode == 53 && mods.isEmpty {
+                    // Esc: clear selection or close inspector
+                    if !state.pane(state.activePane).selection.isEmpty {
+                        state.clearSelection(state.activePane)
+                    } else if state.showInspector {
+                        state.showInspector = false
+                    }
+                    return nil
+                }
+                return event
+            }
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
     }
 }
 
