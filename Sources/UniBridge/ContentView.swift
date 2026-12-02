@@ -62,6 +62,9 @@ struct ContentView: View {
                 state.namePrompt = nil
             }
         }
+        .sheet(item: $state.activeReview) { review in
+            QuickReviewSheet(state: state, review: review)
+        }
         .alert(item: $state.deletePrompt) { prompt in
             Alert(
                 title: Text("Delete \(prompt.entries.count) item(s)?"),
@@ -379,6 +382,21 @@ private final class KeyMonitorNSView: NSView {
                 }
 
                 let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if state.activeReview != nil {
+                    if (event.keyCode == 53 || event.keyCode == 49) && mods.isEmpty {
+                        state.closeQuickReview()
+                        return nil
+                    }
+                    if event.keyCode == 123 && mods.isEmpty {
+                        state.stepQuickReview(delta: -1)
+                        return nil
+                    }
+                    if event.keyCode == 124 && mods.isEmpty {
+                        state.stepQuickReview(delta: 1)
+                        return nil
+                    }
+                    return event
+                }
                 if event.keyCode == 49 && mods.isEmpty {
                     // Spacebar: toggle Inspector / Preview
                     state.showInspector.toggle()

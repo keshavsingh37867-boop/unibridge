@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (@Sendable () -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -9,6 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 }
 
@@ -20,6 +26,12 @@ struct UniBridgeApp: App {
     var body: some Scene {
         WindowGroup("UniBridge") {
             ContentView(state: appState)
+                .onAppear {
+                    let cache = appState.previewCache
+                    appDelegate.onWillTerminate = {
+                        cache.clearCache()
+                    }
+                }
         }
         .defaultSize(width: 1320, height: 820)
         .commands {
@@ -56,6 +68,19 @@ struct UniBridgeApp: App {
                     }
                 }
                 .keyboardShortcut("i", modifiers: .command)
+
+                Button("Review Selected File") {
+                    let selected = appState.selectedEntries(for: appState.activePane)
+                    if selected.count == 1, let first = selected.first {
+                        appState.openQuickReview(first, in: appState.activePane)
+                    }
+                }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled({
+                    let sel = appState.selectedEntries(for: appState.activePane)
+                    guard sel.count == 1, let first = sel.first else { return true }
+                    return first.isDirectory && !first.isPackage
+                }())
 
                 Divider()
 

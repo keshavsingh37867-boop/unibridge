@@ -647,6 +647,62 @@ public final class UnifiedTransferService: Sendable {
         }
     }
 
+    public func exportEntry(
+        _ entry: BrowserEntry,
+        toLocalURL localURL: URL,
+        control: TransferControl,
+        onProgress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws {
+        if let srcLocal = entry.localURL {
+            if FileManager.default.fileExists(atPath: localURL.path) {
+                try FileManager.default.removeItem(at: localURL)
+            }
+            try FileManager.default.copyItem(at: srcLocal, to: localURL)
+            onProgress(entry.size)
+            return
+        }
+
+        switch entry.location {
+        case .mtp(let bus, let dev, _, _, _):
+            guard let objectID = entry.mtpObjectID else {
+                throw TransferError.ioError("Missing MTP object identifier for '\(entry.name)'.")
+            }
+            try await mtpService.downloadFile(
+                busLocation: bus,
+                devNum: dev,
+                objectID: objectID,
+                toLocalURL: localURL,
+                control: control
+            ) { downloaded, _ in
+                onProgress(downloaded)
+            }
+        case .adb(let serial, let path):
+            let target = entry.remotePath ?? path
+            try await adbService.pullFile(
+                serial: serial,
+                remotePath: target,
+                toLocalURL: localURL,
+                expectedSize: entry.size,
+                control: control,
+                onProgress: onProgress
+            )
+        case .ios(let udid, let bundleID, let path):
+            let target = entry.remotePath ?? path
+            try await iosService.downloadFile(
+                udid: udid,
+                appBundleID: bundleID,
+                remotePath: target,
+                toLocalURL: localURL,
+                expectedSize: entry.size,
+                control: control
+            ) { downloaded, _ in
+                onProgress(downloaded)
+            }
+        case .local:
+            break
+        }
+    }
+
     private func downloadRemoteFile(
         file: PlannedRemoteFile,
         toLocalURL localURL: URL,

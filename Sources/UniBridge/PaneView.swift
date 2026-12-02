@@ -753,6 +753,18 @@ struct DevicePaneView: View {
             .controlSize(.small)
             .help("Inspect Selection (Space)")
 
+            if selectedItems.count == 1, let single = selectedItems.first, !single.isDirectory || single.isPackage {
+                Button {
+                    state.openQuickReview(single, in: side)
+                } label: {
+                    Label("Review", systemImage: "play.rectangle")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open & Review Content")
+            }
+
             if selectedItems.count == 1, let single = selectedItems.first {
                 Button {
                     state.promptRename(entry: single, in: side)
@@ -995,11 +1007,17 @@ struct DevicePaneView: View {
             } label: {
                 Label("Open Folder", systemImage: "folder")
             }
-        } else if entry.localURL != nil {
+        } else {
             Button {
-                state.openEntry(entry, in: side)
+                state.openQuickReview(entry, in: side)
             } label: {
-                Label("Open", systemImage: "arrow.up.forward.app")
+                Label("Review Content", systemImage: "play.rectangle")
+            }
+
+            Button {
+                state.openInDefaultApp(entry, in: side)
+            } label: {
+                Label("Open in Default App", systemImage: "arrow.up.forward.app")
             }
         }
 

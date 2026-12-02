@@ -1,0 +1,403 @@
+<Window x:Class="UniBridge.App.Dialogs.QuickReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="UniBridge Quick Review"
+        Width="900"
+        Height="660"
+        MinWidth="680"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        Background="{StaticResource BgBaseBrush}">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header Bar -->
+        <Border Grid.Row="0"
+                Background="{StaticResource BgSurfaceBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="16,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Button x:Name="PrevButton"
+                            ToolTip="Previous File (Left Arrow)"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Padding="10,6"
+                            Margin="0,0,6,0"
+                            Click="PrevButton_Click">
+                        <TextBlock Text="◀" FontSize="12" />
+                    </Button>
+                    <Button x:Name="NextButton"
+                            ToolTip="Next File (Right Arrow)"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Padding="10,6"
+                            Click="NextButton_Click">
+                        <TextBlock Text="▶" FontSize="12" />
+                    </Button>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock x:Name="FileNameText"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="MetadataText"
+                               FontSize="12"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="OpenExternalButton"
+                            Content="Open in Default App"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Margin="0,0,8,0"
+                            Click="OpenExternalButton_Click" />
+                    <Button x:Name="SaveCopyButton"
+                            Content="Save Copy to Other Pane"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="SaveCopyButton_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Preview Stage -->
+        <Grid Grid.Row="1" Margin="16">
+            <!-- 1. Loading State -->
+            <Border x:Name="LoadingPanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="28"
+                    Visibility="Collapsed">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="420">
+                    <TextBlock FontFamily="Segoe MDL2 Assets"
+                               Text="&#xE896;"
+                               FontSize="36"
+                               Foreground="{StaticResource AccentBlueBrush}"
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,12" />
+                    <TextBlock x:Name="LoadingTitleText"
+                               Text="Loading content from connected device..."
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               Margin="0,0,0,12" />
+                    <ProgressBar x:Name="FetchProgressBar"
+                                 Height="8"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Foreground="{StaticResource AccentBlueBrush}"
+                                 Background="{StaticResource BgElevatedBrush}"
+                                 BorderThickness="0"
+                                 Margin="0,0,0,8" />
+                    <TextBlock x:Name="FetchStatusText"
+                               FontSize="12"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,16" />
+                    <Button Content="Cancel Preview Fetch"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            HorizontalAlignment="Center"
+                            Click="CancelFetchButton_Click" />
+                </StackPanel>
+            </Border>
+
+            <!-- 2. Manual Fetch / Error Prompt -->
+            <Border x:Name="PromptPanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="28"
+                    Visibility="Collapsed">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+                    <TextBlock x:Name="PromptIcon"
+                               FontFamily="Segoe MDL2 Assets"
+                               Text="&#xE8A5;"
+                               FontSize="44"
+                               Foreground="{StaticResource WarningAmberBrush}"
+                               HorizontalAlignment="Center"
+                               Margin="0,0,0,12" />
+                    <TextBlock x:Name="PromptTitleText"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,8" />
+                    <TextBlock x:Name="PromptSubtitleText"
+                               FontSize="12.5"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,18" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button x:Name="FetchNowButton"
+                                Content="Download &amp; Preview Content"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                Margin="0,0,8,0"
+                                Click="FetchNowButton_Click" />
+                        <Button x:Name="PromptOpenExternalButton"
+                                Content="Open in Default App"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OpenExternalButton_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 3. Image Viewer -->
+            <Border x:Name="ImagePanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="12"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                        <Image x:Name="PreviewImageControl"
+                               Stretch="Uniform"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                    </ScrollViewer>
+                    <TextBlock x:Name="ImageResolutionText"
+                               Grid.Row="1"
+                               FontSize="11.5"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               HorizontalAlignment="Right"
+                               Margin="0,8,0,0" />
+                </Grid>
+            </Border>
+
+            <!-- 4. Video / Audio Media Player -->
+            <Border x:Name="MediaPanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="14"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0"
+                            Background="#000000"
+                            CornerRadius="8"
+                            ClipToBounds="True">
+                        <Grid>
+                            <StackPanel x:Name="AudioArtBadge"
+                                        VerticalAlignment="Center"
+                                        HorizontalAlignment="Center"
+                                        Visibility="Collapsed">
+                                <TextBlock FontFamily="Segoe MDL2 Assets"
+                                           Text="&#xE8D6;"
+                                           FontSize="64"
+                                           Foreground="{StaticResource AccentTealBrush}"
+                                           HorizontalAlignment="Center"
+                                           Margin="0,0,0,10" />
+                                <TextBlock Text="Audio Playback"
+                                           FontSize="14"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+
+                            <MediaElement x:Name="MediaPlayer"
+                                          LoadedBehavior="Manual"
+                                          UnloadedBehavior="Close"
+                                          Stretch="Uniform"
+                                          MediaOpened="MediaPlayer_MediaOpened"
+                                          MediaEnded="MediaPlayer_MediaEnded"
+                                          MediaFailed="MediaPlayer_MediaFailed" />
+
+                            <Border x:Name="MediaErrorBanner"
+                                    Background="#D9161B22"
+                                    CornerRadius="8"
+                                    Padding="16"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock x:Name="MediaErrorText"
+                                               Foreground="#FCA5A5"
+                                               FontSize="13"
+                                               TextWrapping="Wrap"
+                                               MaxWidth="400"
+                                               TextAlignment="Center"
+                                               Margin="0,0,0,10" />
+                                    <Button Content="Open in Default Media Player"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            HorizontalAlignment="Center"
+                                            Click="OpenExternalButton_Click" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <Grid Grid.Row="1" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,12,0">
+                            <Button Content="▶ Play"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Padding="10,5"
+                                    Margin="0,0,6,0"
+                                    Click="MediaPlay_Click" />
+                            <Button Content="⏸ Pause"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="10,5"
+                                    Margin="0,0,6,0"
+                                    Click="MediaPause_Click" />
+                            <Button Content="⏹ Stop"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="10,5"
+                                    Click="MediaStop_Click" />
+                        </StackPanel>
+
+                        <Slider x:Name="MediaSeekSlider"
+                                Grid.Column="1"
+                                Minimum="0"
+                                Maximum="1"
+                                VerticalAlignment="Center"
+                                Thumb.DragStarted="MediaSeekSlider_DragStarted"
+                                Thumb.DragCompleted="MediaSeekSlider_DragCompleted" />
+
+                        <TextBlock x:Name="MediaTimeText"
+                                   Grid.Column="2"
+                                   Text="00:00 / 00:00"
+                                   FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0" />
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- 5. Text / Code / Config Viewer -->
+            <Border x:Name="TextPanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="12"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock x:Name="TextStatsLabel"
+                                   FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                        <Button Content="Copy Text"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="10,4"
+                                HorizontalAlignment="Right"
+                                Click="CopyTextButton_Click" />
+                    </Grid>
+                    <TextBox x:Name="TextPreviewBox"
+                             Grid.Row="1"
+                             IsReadOnly="True"
+                             AcceptsReturn="True"
+                             FontFamily="Consolas"
+                             FontSize="12.5"
+                             Background="{StaticResource BgBaseBrush}"
+                             Foreground="{StaticResource TextPrimaryBrush}"
+                             BorderBrush="{StaticResource BorderSubtleBrush}"
+                             BorderThickness="1"
+                             Padding="10"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto" />
+                </Grid>
+            </Border>
+
+            <!-- 6. ZIP Archive Listing -->
+            <Border x:Name="ArchivePanel"
+                    Background="{StaticResource BgSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="12"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="ArchiveHeaderLabel"
+                               Grid.Row="0"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}"
+                               Margin="0,0,0,10" />
+                    <ListView x:Name="ArchiveEntriesList"
+                              Grid.Row="1"
+                              Background="{StaticResource BgBaseBrush}"
+                              Foreground="{StaticResource TextPrimaryBrush}"
+                              BorderBrush="{StaticResource BorderSubtleBrush}"
+                              BorderThickness="1"
+                              HorizontalContentAlignment="Stretch">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="4,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="95" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               FontFamily="Segoe MDL2 Assets"
+                                               Text="&#xE8A5;"
+                                               FontSize="13"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding Name}"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding SizeText}"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               FontSize="12"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

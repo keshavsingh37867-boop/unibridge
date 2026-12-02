@@ -34,6 +34,7 @@ public partial class DevicePaneControl : UserControl
     public event EventHandler<PaneViewModel>? InspectSelectionRequested;
     public event EventHandler<PaneViewModel>? CopyPathRequested;
     public event EventHandler<(PaneViewModel pane, BrowserEntryViewModel entry)>? OpenEntryRequested;
+    public event EventHandler<(PaneViewModel pane, BrowserEntryViewModel entry)>? OpenExternalRequested;
     public event EventHandler? RescanRequested;
     public event EventHandler<PaneDropEventArgs>? PaneEntriesDropped;
     public event EventHandler<ExternalDropEventArgs>? ExternalFilesDropped;
@@ -376,6 +377,15 @@ public partial class DevicePaneControl : UserControl
         if (ViewModel is not null && list.SelectedItem is BrowserEntryViewModel item)
         {
             OpenEntryRequested?.Invoke(this, (ViewModel, item));
+        }
+    }
+
+    private void OpenExternalSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var list = CurrentActiveListView();
+        if (ViewModel is not null && list.SelectedItem is BrowserEntryViewModel item)
+        {
+            OpenExternalRequested?.Invoke(this, (ViewModel, item));
         }
     }
 

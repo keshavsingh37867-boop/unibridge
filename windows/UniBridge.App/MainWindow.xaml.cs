@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     {
         _hwndSource?.RemoveHook(WndProc);
         _usbDebounceTimer.Stop();
+        _viewModel.ClearPreviewCache();
         base.OnClosed(e);
     }
 
@@ -89,6 +90,11 @@ public partial class MainWindow : Window
         else if (ctrl && e.Key == Key.I)
         {
             _viewModel.ShowInspector = !_viewModel.ShowInspector;
+            e.Handled = true;
+        }
+        else if (ctrl && e.Key == Key.O)
+        {
+            _viewModel.OpenActiveQuickReview();
             e.Handled = true;
         }
         else if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None)
@@ -172,6 +178,15 @@ public partial class MainWindow : Window
 
         _viewModel.AlertHandler = (title, message) =>
             MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+
+        _viewModel.OpenQuickReviewRequested += (pane, entry, forceFetch) =>
+        {
+            var reviewWindow = new QuickReviewWindow(_viewModel, pane, entry, autoFetchAnySize: forceFetch)
+            {
+                Owner = this
+            };
+            reviewWindow.ShowDialog();
+        };
     }
 
     private void WirePaneEvents(DevicePaneControl control)
@@ -184,6 +199,7 @@ public partial class MainWindow : Window
         control.DeleteRequested += async (_, pane) => await _viewModel.DeleteSelectedAsync(pane);
         control.RescanRequested += async (_, _) => await _viewModel.RescanAsync();
         control.OpenEntryRequested += (_, args) => _viewModel.OpenEntry(args.pane, args.entry);
+        control.OpenExternalRequested += async (_, args) => await _viewModel.OpenEntryInDefaultAppAsync(args.pane, args.entry.Entry);
 
         control.InspectEntryRequested += (_, args) =>
         {

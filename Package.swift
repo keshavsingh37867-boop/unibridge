@@ -54,6 +54,9 @@ let package = Package(
             dependencies: ["UniBridgeCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("PDFKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .unsafeFlags([

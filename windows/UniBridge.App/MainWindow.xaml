@@ -392,7 +392,7 @@
 
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="14">
-                            <Border Height="148"
+                            <Border Height="166"
                                     Background="{StaticResource BgBaseBrush}"
                                     BorderBrush="{StaticResource BorderSubtleBrush}"
                                     BorderThickness="1"
@@ -400,15 +400,117 @@
                                     Margin="0,0,0,12"
                                     ClipToBounds="True">
                                 <Grid>
-                                    <TextBlock FontFamily="Segoe MDL2 Assets"
-                                               Text="{Binding InspectorIconGlyph}"
-                                               FontSize="44"
-                                               Foreground="{StaticResource AccentBlueBrush}"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
+                                    <!-- Default File/Folder Glyph -->
+                                    <StackPanel HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Visibility="{Binding ShowInspectorDefaultGlyph, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets"
+                                                   Text="{Binding InspectorIconGlyph}"
+                                                   FontSize="44"
+                                                   Foreground="{StaticResource AccentBlueBrush}"
+                                                   HorizontalAlignment="Center" />
+                                        <Border Background="#12302B"
+                                                CornerRadius="6"
+                                                Padding="8,3"
+                                                Margin="0,8,0,0"
+                                                HorizontalAlignment="Center"
+                                                Visibility="{Binding HasPreviewReadyBadge, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{Binding PreviewReadyBadgeText}"
+                                                       FontSize="10.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource AccentTealBrush}" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- Live Cached/Local Image Preview -->
                                     <Image Source="{Binding InspectorPreviewImage}"
                                            Stretch="Uniform"
                                            Visibility="{Binding HasInspectorPreview, Converter={StaticResource BoolToVis}}" />
+
+                                    <!-- Live Text/Code/Log Snippet Preview -->
+                                    <TextBox Text="{Binding InspectorTextPreview, Mode=OneWay}"
+                                             IsReadOnly="True"
+                                             FontFamily="Consolas"
+                                             FontSize="10.5"
+                                             Background="Transparent"
+                                             Foreground="{StaticResource TextPrimaryBrush}"
+                                             BorderThickness="0"
+                                             Padding="8"
+                                             TextWrapping="NoWrap"
+                                             VerticalScrollBarVisibility="Hidden"
+                                             HorizontalScrollBarVisibility="Hidden"
+                                             Visibility="{Binding HasInspectorTextPreview, Converter={StaticResource BoolToVis}}" />
+
+                                    <!-- On-Demand Preview Prompt (> 25 MB uncached remote file) -->
+                                    <StackPanel VerticalAlignment="Center"
+                                                HorizontalAlignment="Center"
+                                                Margin="12"
+                                                Visibility="{Binding NeedsManualPreviewFetch, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets"
+                                                   Text="{Binding InspectorIconGlyph}"
+                                                   FontSize="30"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,6" />
+                                        <TextBlock Text="Remote file not yet downloaded"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,8" />
+                                        <Button Content="{Binding PreviewFetchPromptText}"
+                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                FontSize="11"
+                                                Padding="10,5"
+                                                Command="{Binding FetchPreviewNowCommand}" />
+                                    </StackPanel>
+
+                                    <!-- Loading Overlay -->
+                                    <StackPanel VerticalAlignment="Center"
+                                                Margin="16"
+                                                Visibility="{Binding PreviewIsLoading, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="Fetching temporary preview..."
+                                                   FontSize="11.5"
+                                                   FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,8" />
+                                        <ProgressBar Value="{Binding PreviewProgressPercent}"
+                                                     IsIndeterminate="{Binding PreviewIsIndeterminate}"
+                                                     Maximum="100"
+                                                     Height="6"
+                                                     Foreground="{StaticResource AccentBlueBrush}"
+                                                     Background="{StaticResource BgElevatedBrush}"
+                                                     BorderThickness="0"
+                                                     Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding PreviewStatusText}"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,8" />
+                                        <Button Content="Cancel"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                FontSize="11"
+                                                Padding="10,3"
+                                                HorizontalAlignment="Center"
+                                                Command="{Binding CancelPreviewLoadCommand}" />
+                                    </StackPanel>
+
+                                    <!-- Error Fallback -->
+                                    <StackPanel VerticalAlignment="Center"
+                                                Margin="12"
+                                                Visibility="{Binding HasPreviewError, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding PreviewErrorMessage}"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource DangerRedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   TextAlignment="Center"
+                                                   Margin="0,0,0,8" />
+                                        <Button Content="Retry Preview"
+                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                FontSize="11"
+                                                Padding="10,4"
+                                                HorizontalAlignment="Center"
+                                                Command="{Binding FetchPreviewNowCommand}" />
+                                    </StackPanel>
                                 </Grid>
                             </Border>
 
@@ -419,7 +521,24 @@
                             <TextBlock Text="{Binding InspectorSubtitle}"
                                        FontSize="12"
                                        Foreground="{StaticResource TextSecondaryBrush}"
-                                       Margin="0,2,0,12" />
+                                       Margin="0,2,0,10" />
+
+                            <Grid Margin="0,0,0,12"
+                                  Visibility="{Binding HasSingleInspectorFile, Converter={StaticResource BoolToVis}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="6" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0"
+                                        Content="Full Review"
+                                        Style="{StaticResource TealButtonStyle}"
+                                        Command="{Binding InspectorReviewCommand}" />
+                                <Button Grid.Column="2"
+                                        Content="Open App"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Command="{Binding InspectorOpenExternalCommand}" />
+                            </Grid>
 
                             <Border Height="1" Background="{StaticResource BorderSubtleBrush}" Margin="0,0,0,12" />
 

@@ -393,4 +393,56 @@ public sealed class UniBridgeCoreTests : IDisposable
         var endpoint = StorageEndpoint.FromDrive(fatDrive);
         Assert.Equal("FAT32: 4 GB max per file", endpoint.StatusMessage);
     }
+
+    [Fact]
+    public async Task PreviewCacheService_ResolvesLocalDirectlyAndTracksCachedRemoteEntries()
+    {
+        var sample = Path.Combine(_srcDir, "clip.txt");
+        await File.WriteAllTextAsync(sample, "preview payload");
+
+        var cacheDir = Path.Combine(_rootDir, "preview_cache");
+        var unified = new UnifiedTransferService(new WindowsMTPService(), new AndroidADBService(), new WindowsIOSService());
+        var cache = new PreviewCacheService(unified, cacheDir);
+
+        var localEntry = new BrowserEntry
+        {
+            Id = sample,
+            Name = "clip.txt",
+            IsDirectory = false,
+            Size = 15,
+            ModifiedDate = DateTime.UtcNow,
+            Location = RemoteLocation.Local(EndpointPlatform.WindowsPC, sample)
+        };
+        var resolvedLocal = await cache.ResolvePreviewPathAsync(localEntry);
+        Assert.Equal(sample, resolvedLocal);
+
+        var remoteEntry = new BrowserEntry
+        {
+            Id = "adb::SER1::/sdcard/DCIM/shot.jpg",
+            Name = "shot.jpg",
+            IsDirectory = false,
+            Size = 4,
+            ModifiedDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            Location = new RemoteLocation
+            {
+                Platform = EndpointPlatform.AndroidADB,
+                DeviceId = "SER1",
+                Path = "/sdcard/DCIM/shot.jpg"
+            }
+        };
+
+        var cachedPath = cache.GetCacheFilePath(remoteEntry);
+        Assert.EndsWith("shot.jpg", cachedPath);
+        Assert.Null(cache.GetExistingReadablePath(remoteEntry));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(cachedPath)!);
+        await File.WriteAllTextAsync(cachedPath, "1234");
+        Assert.Equal(cachedPath, cache.GetExistingReadablePath(remoteEntry));
+
+        await File.WriteAllTextAsync(cachedPath, "1234567");
+        Assert.Null(cache.GetExistingReadablePath(remoteEntry));
+
+        cache.ClearCache();
+        Assert.False(Directory.Exists(cacheDir));
+    }
 }

@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import UniBridgeCore
-import UniformTypeIdentifiers
 
 struct InspectorView: View {
     @ObservedObject var state: AppState
@@ -68,7 +67,7 @@ struct InspectorView: View {
                 .padding(14)
             }
         }
-        .frame(width: 278)
+        .frame(width: 292)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
@@ -112,7 +111,7 @@ struct InspectorView: View {
                     metaRow("Access", ep.isReadOnly ? "Read-Only" : "Read & Write")
                 }
 
-                Text("Select any file or folder to preview details, image thumbnails, and quick actions.")
+                Text("Click any file on Mac, Pendrive, Android, or iOS to preview its content without transferring first.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -127,8 +126,38 @@ struct InspectorView: View {
     }
 
     private func singleItemInspector(_ entry: BrowserEntry) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            previewHero(for: entry)
+        let resolvedURL = state.previewEntryID == entry.id
+            ? state.previewResolvedURL
+            : state.previewCache.existingReadableURL(for: entry)
+        let isLoading = state.previewEntryID == entry.id && state.previewIsLoading
+        let errorMsg = state.previewEntryID == entry.id ? state.previewErrorMessage : nil
+
+        return VStack(alignment: .leading, spacing: 12) {
+            MediaContentPreviewView(
+                entry: entry,
+                resolvedURL: resolvedURL,
+                isLoading: isLoading,
+                progress: state.previewProgress,
+                downloadedBytes: state.previewDownloadedBytes,
+                totalBytes: state.previewTotalBytes,
+                errorMessage: errorMsg,
+                isCompact: true,
+                onRequestFetch: {
+                    state.loadPreviewContent(for: entry, forceDownload: true)
+                },
+                onCancelFetch: {
+                    state.cancelActivePreviewLoad()
+                },
+                onOpenExternal: {
+                    state.openInDefaultApp(entry, in: activeSide)
+                },
+                onCopyText: { text in
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                    state.showToast("Text Copied", icon: "doc.on.clipboard.fill", style: .info)
+                }
+            )
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.name)
@@ -137,6 +166,28 @@ struct InspectorView: View {
                 Text(entry.kindDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if !entry.isDirectory || entry.isPackage {
+                HStack(spacing: 6) {
+                    Button {
+                        state.openQuickReview(entry, in: activeSide)
+                    } label: {
+                        Label("Full Review", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        state.openInDefaultApp(entry, in: activeSide)
+                    } label: {
+                        Label("Open App", systemImage: "arrow.up.forward.app")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
 
             Divider()
@@ -274,61 +325,6 @@ struct InspectorView: View {
                 .disabled(endpoint?.isReadOnly == true)
             }
         }
-    }
-
-    @ViewBuilder
-    private func previewHero(for entry: BrowserEntry) -> some View {
-        if let url = entry.localURL, !entry.isDirectory, EntryCategory.images.matches(entry),
-           let image = NSImage(contentsOf: url)
-        {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(maxWidth: .infinity)
-                .frame(maxHeight: 168)
-                .background(Color(nsColor: .windowBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                )
-        } else {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .frame(maxWidth: .infinity)
-                .frame(height: 118)
-                .overlay {
-                    VStack(spacing: 8) {
-                        Image(nsImage: iconForEntry(entry))
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 56, height: 56)
-                        if entry.localURL == nil && !entry.isDirectory {
-                            Text("Preview after copying to Mac")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
-        }
-    }
-
-    private func iconForEntry(_ entry: BrowserEntry) -> NSImage {
-        if let local = entry.localURL {
-            return NSWorkspace.shared.icon(forFile: local.path)
-        }
-        if entry.isDirectory && !entry.isPackage {
-            return NSWorkspace.shared.icon(for: .folder)
-        }
-        let ext = entry.fileExtension
-        if !ext.isEmpty, let utType = UTType(filenameExtension: ext) {
-            return NSWorkspace.shared.icon(for: utType)
-        }
-        return NSWorkspace.shared.icon(for: .data)
     }
 
     private func metaRow(_ label: String, _ value: String) -> some View {

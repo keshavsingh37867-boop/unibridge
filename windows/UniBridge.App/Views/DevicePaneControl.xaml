@@ -534,7 +534,8 @@
                             <MenuItem Header="Rename..." Click="Rename_Click" />
                             <MenuItem Header="Delete..." Click="Delete_Click" />
                             <Separator />
-                            <MenuItem Header="Open / Launch" Click="OpenSelected_Click" />
+                            <MenuItem Header="Open Folder / Review Content" Click="OpenSelected_Click" />
+                            <MenuItem Header="Open in Default App" Click="OpenExternalSelected_Click" />
                         </ContextMenu>
                     </ListView.ContextMenu>
                     <ListView.ItemContainerStyle>
@@ -694,7 +695,8 @@
                             <MenuItem Header="Rename..." Click="Rename_Click" />
                             <MenuItem Header="Delete..." Click="Delete_Click" />
                             <Separator />
-                            <MenuItem Header="Open / Launch" Click="OpenSelected_Click" />
+                            <MenuItem Header="Open Folder / Review Content" Click="OpenSelected_Click" />
+                            <MenuItem Header="Open in Default App" Click="OpenExternalSelected_Click" />
                         </ContextMenu>
                     </ListView.ContextMenu>
                     <ListView.ItemsPanel>
@@ -828,6 +830,13 @@
                                 Click="InspectSelected_Click">
                             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE890;" FontSize="12" />
                         </Button>
+                        <Button Content="Review"
+                                ToolTip="Open &amp; Review Content Without Transferring (Ctrl+O)"
+                                Style="{StaticResource TealButtonStyle}"
+                                Visibility="{Binding IsSingleSelection, Converter={StaticResource BoolToVis}}"
+                                Padding="8,4"
+                                Margin="0,0,5,0"
+                                Click="OpenSelected_Click" />
                         <Button ToolTip="Rename (F2)"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 Visibility="{Binding IsSingleSelection, Converter={StaticResource BoolToVis}}"

@@ -1110,16 +1110,102 @@ public sealed class MainViewModel : ObservableObject
         ? new BrowserEntryViewModel(ActivePane.SelectedEntries[0]).IconGlyph
         : "\uE8B7";
 
+    public bool HasSingleInspectorFile => ActivePane.SelectedEntries.Count == 1 && !ActivePane.SelectedEntries[0].IsDirectory;
+    public PreviewCacheService PreviewCache => _previewCache;
+
+    public bool PreviewIsLoading
+    {
+        get => _previewIsLoading;
+        private set
+        {
+            if (SetProperty(ref _previewIsLoading, value))
+            {
+                RelayCommand.RaiseCanExecuteChanged();
+                RaisePreviewPropertyChanges();
+            }
+        }
+    }
+
+    public double PreviewProgressPercent
+    {
+        get => _previewProgressPercent;
+        private set => SetProperty(ref _previewProgressPercent, value);
+    }
+
+    public bool PreviewIsIndeterminate
+    {
+        get => _previewIsIndeterminate;
+        private set => SetProperty(ref _previewIsIndeterminate, value);
+    }
+
+    public string PreviewStatusText
+    {
+        get => _previewStatusText;
+        private set => SetProperty(ref _previewStatusText, value);
+    }
+
+    public string? PreviewErrorMessage
+    {
+        get => _previewErrorMessage;
+        private set
+        {
+            if (SetProperty(ref _previewErrorMessage, value))
+            {
+                OnPropertyChanged(nameof(HasPreviewError));
+                OnPropertyChanged(nameof(NeedsManualPreviewFetch));
+                OnPropertyChanged(nameof(ShowInspectorDefaultGlyph));
+            }
+        }
+    }
+
+    public bool HasPreviewError => !PreviewIsLoading && !string.IsNullOrEmpty(_previewErrorMessage);
+
     public ImageSource? InspectorPreviewImage
     {
         get
         {
-            if (ActivePane.SelectedEntries.Count != 1) return null;
+            if (!HasSingleInspectorFile || PreviewIsLoading) return null;
             var entry = ActivePane.SelectedEntries[0];
-            if (!BrowserEntryViewModel.MatchesCategory(entry, EntryCategory.Images) || !entry.Location.IsLocal) return null;
-            return BrowserEntryViewModel.TryLoadThumbnail(entry.Location.Path, 420);
+            if (!BrowserEntryViewModel.MatchesCategory(entry, EntryCategory.Images)) return null;
+            var path = GetCurrentPreviewPath();
+            if (string.IsNullOrEmpty(path)) return null;
+            if (string.Equals(_cachedBitmapPath, path, StringComparison.OrdinalIgnoreCase) && _cachedBitmap is not null)
+            {
+                return _cachedBitmap;
+            }
+            _cachedBitmapPath = path;
+            _cachedBitmap = PreviewContentHelper.LoadBitmapOnLoad(path, 420, out _, out _);
+            return _cachedBitmap;
         }
     }
+
+    public string? InspectorTextPreview => PreviewIsLoading ? null : _inspectorTextPreview;
+    public bool HasInspectorTextPreview => !PreviewIsLoading && InspectorPreviewImage is null && !string.IsNullOrEmpty(_inspectorTextPreview);
+    public string PreviewReadyBadgeText => _previewReadyBadgeText;
+    public bool HasPreviewReadyBadge => !PreviewIsLoading && InspectorPreviewImage is null && !HasInspectorTextPreview && !string.IsNullOrEmpty(_previewReadyBadgeText);
+    public bool NeedsManualPreviewFetch => HasSingleInspectorFile && !PreviewIsLoading && GetCurrentPreviewPath() is null && string.IsNullOrEmpty(_previewErrorMessage);
+    public string PreviewFetchPromptText => HasSingleInspectorFile
+        ? $"Preview Content ({FormattingHelpers.FormatByteCount(ActivePane.SelectedEntries[0].Size)})"
+        : "Download & Preview";
+    public bool ShowInspectorDefaultGlyph => !PreviewIsLoading && InspectorPreviewImage is null && !HasInspectorTextPreview && !NeedsManualPreviewFetch && !HasPreviewError;
+
+    public const long AutoPreviewMaxBytes = 25L * 1024 * 1024;
+    private readonly PreviewCacheService _previewCache;
+    private TransferControl? _previewControl;
+    private CancellationTokenSource? _previewCts;
+    private string? _previewEntryId;
+    private string? _previewResolvedPath;
+    private bool _previewIsLoading;
+    private bool _previewIsIndeterminate;
+    private double _previewProgressPercent;
+    private string _previewStatusText = "";
+    private string? _previewErrorMessage;
+    private string? _inspectorTextPreview;
+    private string _previewReadyBadgeText = "";
+    private string? _cachedBitmapPath;
+    private ImageSource? _cachedBitmap;
+
+    public event Action<PaneViewModel, BrowserEntry, bool>? OpenQuickReviewRequested;
 
     public string ConnectedSummary => ConnectedDeviceCount switch
     {
@@ -1152,10 +1238,15 @@ public sealed class MainViewModel : ObservableObject
     public ICommand InspectorRenameCommand { get; }
     public ICommand InspectorDeleteCommand { get; }
     public ICommand InspectorRevealCommand { get; }
+    public ICommand InspectorReviewCommand { get; }
+    public ICommand InspectorOpenExternalCommand { get; }
+    public ICommand FetchPreviewNowCommand { get; }
+    public ICommand CancelPreviewLoadCommand { get; }
 
     public MainViewModel()
     {
         _transferService = new UnifiedTransferService(_deviceManager.MTPService, _deviceManager.ADBService, _deviceManager.IOSService);
+        _previewCache = new PreviewCacheService(_transferService);
         LeftPane = new PaneViewModel("Left Pane", isLeftPane: true, _transferService);
         RightPane = new PaneViewModel("Right Pane", isLeftPane: false, _transferService);
         _activePane = LeftPane;
@@ -1190,6 +1281,10 @@ public sealed class MainViewModel : ObservableObject
         InspectorRenameCommand = new AsyncRelayCommand(() => RenameSelectedAsync(ActivePane), () => CanInspectorModify && ActivePane.IsSingleSelection);
         InspectorDeleteCommand = new AsyncRelayCommand(() => DeleteSelectedAsync(ActivePane), () => CanInspectorModify);
         InspectorRevealCommand = new RelayCommand(RevealActiveSelectionInExplorer, () => HasInspectorLocalItem);
+        InspectorReviewCommand = new RelayCommand(OpenActiveQuickReview, () => HasSingleInspectorFile);
+        InspectorOpenExternalCommand = new AsyncRelayCommand(OpenActiveInDefaultAppAsync, () => HasSingleInspectorFile);
+        FetchPreviewNowCommand = new RelayCommand(() => FetchActiveInspectorPreview(forceDownload: true), () => HasSingleInspectorFile && !PreviewIsLoading);
+        CancelPreviewLoadCommand = new RelayCommand(CancelActivePreviewLoad, () => PreviewIsLoading);
     }
 
     public void SetActivePane(PaneViewModel pane)
@@ -1240,18 +1335,18 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsInspectorEmpty));
         OnPropertyChanged(nameof(IsInspectorSingle));
         OnPropertyChanged(nameof(IsInspectorMulti));
+        OnPropertyChanged(nameof(HasSingleInspectorFile));
         OnPropertyChanged(nameof(InspectorTitle));
         OnPropertyChanged(nameof(InspectorSubtitle));
         OnPropertyChanged(nameof(InspectorSizeText));
         OnPropertyChanged(nameof(InspectorModifiedText));
         OnPropertyChanged(nameof(InspectorPathText));
         OnPropertyChanged(nameof(InspectorIconGlyph));
-        OnPropertyChanged(nameof(InspectorPreviewImage));
-        OnPropertyChanged(nameof(HasInspectorPreview));
         OnPropertyChanged(nameof(HasInspectorLocalItem));
         OnPropertyChanged(nameof(CanInspectorCopy));
         OnPropertyChanged(nameof(CanInspectorMove));
         OnPropertyChanged(nameof(CanInspectorModify));
+        SyncInspectorPreview();
     }
 
     private void RebuildDeviceChips()
@@ -1437,16 +1532,310 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
 
-        if (entryVm.Entry.Location.IsLocal)
+        OpenQuickReviewRequested?.Invoke(pane, entryVm.Entry, true);
+    }
+
+    public void OpenActiveQuickReview()
+    {
+        if (ActivePane.SelectedEntries.Count != 1) return;
+        var entry = ActivePane.SelectedEntries[0];
+        OpenEntry(ActivePane, new BrowserEntryViewModel(entry));
+    }
+
+    public async Task OpenActiveInDefaultAppAsync()
+    {
+        if (ActivePane.SelectedEntries.Count != 1) return;
+        await OpenEntryInDefaultAppAsync(ActivePane, ActivePane.SelectedEntries[0]);
+    }
+
+    public async Task OpenEntryInDefaultAppAsync(PaneViewModel pane, BrowserEntry entry)
+    {
+        SetActivePane(pane);
+        if (entry.IsDirectory)
+        {
+            await pane.NavigateToAsync(entry.Location);
+            return;
+        }
+
+        var existing = _previewCache.GetExistingReadablePath(entry);
+        if (existing is not null)
         {
             try
             {
-                Process.Start(new ProcessStartInfo(entryVm.Entry.Location.Path) { UseShellExecute = true });
+                PreviewContentHelper.OpenWithDefaultApp(existing);
             }
             catch (Exception ex)
             {
                 AlertHandler?.Invoke("Open Failed", ex.Message);
             }
+            return;
+        }
+
+        var epName = pane.SelectedEndpoint?.Name ?? "Connected Device";
+        ShowToast($"Preparing '{entry.Name}'...", $"Caching temporary copy from {epName}", "\uE8A5", "#3B82F6");
+
+        CancelActivePreviewLoad();
+        _previewEntryId = entry.Id;
+        _previewResolvedPath = null;
+        _previewErrorMessage = null;
+        _inspectorTextPreview = null;
+        _previewReadyBadgeText = "";
+
+        var resolved = await FetchEntryToPreviewCacheAsync(entry);
+        if (resolved is not null)
+        {
+            try
+            {
+                PreviewContentHelper.OpenWithDefaultApp(resolved);
+            }
+            catch (Exception ex)
+            {
+                AlertHandler?.Invoke("Open Failed", ex.Message);
+            }
+        }
+    }
+
+    public void FetchActiveInspectorPreview(bool forceDownload)
+    {
+        if (!HasSingleInspectorFile) return;
+        var entry = ActivePane.SelectedEntries[0];
+        if (!forceDownload && entry.Size > AutoPreviewMaxBytes && _previewCache.GetExistingReadablePath(entry) is null)
+        {
+            RaisePreviewPropertyChanges();
+            return;
+        }
+
+        CancelActivePreviewLoad();
+        _previewEntryId = entry.Id;
+        _previewResolvedPath = null;
+        _previewErrorMessage = null;
+        _inspectorTextPreview = null;
+        _previewReadyBadgeText = "";
+        _ = FetchEntryToPreviewCacheAsync(entry);
+    }
+
+    public void CancelActivePreviewLoad()
+    {
+        _previewControl?.Cancel();
+        _previewCts?.Cancel();
+        _previewControl = null;
+        _previewCts = null;
+        PreviewIsLoading = false;
+    }
+
+    public void ClearPreviewCache()
+    {
+        CancelActivePreviewLoad();
+        _previewCache.ClearCache();
+    }
+
+    private string? GetCurrentPreviewPath()
+    {
+        if (!HasSingleInspectorFile) return null;
+        var entry = ActivePane.SelectedEntries[0];
+        if (_previewEntryId == entry.Id && !string.IsNullOrEmpty(_previewResolvedPath) && File.Exists(_previewResolvedPath))
+        {
+            return _previewResolvedPath;
+        }
+        return _previewCache.GetExistingReadablePath(entry);
+    }
+
+    private void RaisePreviewPropertyChanges()
+    {
+        OnPropertyChanged(nameof(InspectorPreviewImage));
+        OnPropertyChanged(nameof(HasInspectorPreview));
+        OnPropertyChanged(nameof(InspectorTextPreview));
+        OnPropertyChanged(nameof(HasInspectorTextPreview));
+        OnPropertyChanged(nameof(PreviewReadyBadgeText));
+        OnPropertyChanged(nameof(HasPreviewReadyBadge));
+        OnPropertyChanged(nameof(NeedsManualPreviewFetch));
+        OnPropertyChanged(nameof(PreviewFetchPromptText));
+        OnPropertyChanged(nameof(ShowInspectorDefaultGlyph));
+        RelayCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SyncInspectorPreview()
+    {
+        if (!ShowInspector || !HasSingleInspectorFile)
+        {
+            if (_previewIsLoading)
+            {
+                CancelActivePreviewLoad();
+            }
+            if (!HasSingleInspectorFile)
+            {
+                _previewEntryId = null;
+                _previewResolvedPath = null;
+                _previewErrorMessage = null;
+                _inspectorTextPreview = null;
+                _previewReadyBadgeText = "";
+            }
+            RaisePreviewPropertyChanges();
+            return;
+        }
+
+        var entry = ActivePane.SelectedEntries[0];
+        if (_previewEntryId == entry.Id && _previewIsLoading)
+        {
+            return;
+        }
+
+        var ready = _previewCache.GetExistingReadablePath(entry);
+        if (ready is not null)
+        {
+            if (_previewEntryId == entry.Id && string.Equals(_previewResolvedPath, ready, StringComparison.OrdinalIgnoreCase))
+            {
+                RaisePreviewPropertyChanges();
+                return;
+            }
+            CancelActivePreviewLoad();
+            _previewEntryId = entry.Id;
+            _previewResolvedPath = ready;
+            _previewErrorMessage = null;
+            _inspectorTextPreview = null;
+            _previewReadyBadgeText = "";
+            PopulateCompactPreviewSummary(entry, ready);
+            RaisePreviewPropertyChanges();
+            return;
+        }
+
+        if (_previewEntryId != entry.Id)
+        {
+            CancelActivePreviewLoad();
+            _previewEntryId = entry.Id;
+            _previewResolvedPath = null;
+            _previewErrorMessage = null;
+            _inspectorTextPreview = null;
+            _previewReadyBadgeText = "";
+        }
+
+        if (entry.Size <= AutoPreviewMaxBytes)
+        {
+            _ = FetchEntryToPreviewCacheAsync(entry);
+        }
+        else
+        {
+            RaisePreviewPropertyChanges();
+        }
+    }
+
+    private async Task<string?> FetchEntryToPreviewCacheAsync(BrowserEntry entry)
+    {
+        var control = new TransferControl();
+        var cts = new CancellationTokenSource();
+        _previewControl = control;
+        _previewCts = cts;
+
+        long totalBytes = Math.Max(0, entry.Size);
+        PreviewIsIndeterminate = totalBytes <= 0;
+        PreviewProgressPercent = 0;
+        PreviewStatusText = totalBytes > 0
+            ? $"Fetching preview... 0 B / {FormattingHelpers.FormatByteCount(totalBytes)}"
+            : "Fetching preview from device...";
+        PreviewErrorMessage = null;
+        PreviewIsLoading = true;
+
+        try
+        {
+            var resolved = await _previewCache.ResolvePreviewPathAsync(
+                entry,
+                control,
+                (downloaded, total) =>
+                {
+                    Application.Current?.Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_previewEntryId != entry.Id) return;
+                        long denom = total > 0 ? total : totalBytes;
+                        if (denom > 0)
+                        {
+                            PreviewIsIndeterminate = false;
+                            PreviewProgressPercent = Math.Clamp(downloaded * 100.0 / denom, 0, 100);
+                            PreviewStatusText = $"{FormattingHelpers.FormatByteCount(downloaded)} / {FormattingHelpers.FormatByteCount(denom)}";
+                        }
+                        else
+                        {
+                            PreviewStatusText = $"{FormattingHelpers.FormatByteCount(downloaded)} received...";
+                        }
+                    });
+                });
+
+            if (cts.IsCancellationRequested || _previewEntryId != entry.Id)
+            {
+                return resolved;
+            }
+
+            _previewResolvedPath = resolved;
+            PopulateCompactPreviewSummary(entry, resolved);
+            PreviewIsLoading = false;
+            return resolved;
+        }
+        catch (OperationCanceledException)
+        {
+            if (_previewEntryId == entry.Id)
+            {
+                PreviewIsLoading = false;
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            if (_previewEntryId == entry.Id)
+            {
+                PreviewIsLoading = false;
+                PreviewErrorMessage = ex.Message;
+            }
+            return null;
+        }
+        finally
+        {
+            if (ReferenceEquals(_previewControl, control))
+            {
+                _previewControl = null;
+                _previewCts = null;
+            }
+        }
+    }
+
+    private void PopulateCompactPreviewSummary(BrowserEntry entry, string localPath)
+    {
+        var kind = PreviewContentHelper.ClassifyFile(entry.Name);
+        if (kind == PreviewContentKind.Text)
+        {
+            _ = Task.Run(() =>
+            {
+                var (text, _, _) = PreviewContentHelper.ReadTextPreview(localPath, maxBytes: 16 * 1024);
+                var lines = text.Split(['\r', '\n'], StringSplitOptions.None);
+                var snippet = string.Join('\n', lines.Take(14));
+                if (snippet.Length > 1000) snippet = snippet[..1000] + "\n...";
+                Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    if (_previewEntryId != entry.Id) return;
+                    _inspectorTextPreview = snippet;
+                    RaisePreviewPropertyChanges();
+                });
+            });
+        }
+        else if (kind == PreviewContentKind.Archive)
+        {
+            _ = Task.Run(() =>
+            {
+                var items = PreviewContentHelper.ReadZipEntries(localPath, maxEntries: 250);
+                Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    if (_previewEntryId != entry.Id) return;
+                    _previewReadyBadgeText = $"ZIP Archive ({items.Count} items) • Ready";
+                    RaisePreviewPropertyChanges();
+                });
+            });
+        }
+        else if (kind != PreviewContentKind.Image && !entry.Location.IsLocal)
+        {
+            _previewReadyBadgeText = kind switch
+            {
+                PreviewContentKind.Video or PreviewContentKind.Audio => "Cached • Ready to play",
+                PreviewContentKind.Pdf => "Cached • Ready to open PDF",
+                _ => "Cached • Ready to open"
+            };
         }
     }
 

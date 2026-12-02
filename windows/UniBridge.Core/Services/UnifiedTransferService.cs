@@ -478,6 +478,22 @@ public sealed class UnifiedTransferService
         }
     }
 
+    public async Task ExportEntryAsync(
+        BrowserEntry entry,
+        string localDestPath,
+        TransferControl control,
+        Action<long> onProgress)
+    {
+        if (entry.Location.IsLocal)
+        {
+            File.Copy(entry.Location.Path, localDestPath, overwrite: true);
+            onProgress(entry.Size);
+            return;
+        }
+
+        await DownloadRemoteAsync(entry.Location, localDestPath, entry.Size, control, onProgress).ConfigureAwait(false);
+    }
+
     private Task DownloadRemoteAsync(RemoteLocation source, string localDest, long expectedSize, TransferControl control, Action<long> onProgress)
     {
         return source.Platform switch

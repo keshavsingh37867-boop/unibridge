@@ -114,6 +114,13 @@ public final class UIStateBox<Value>: ObservableObject {
     }
 }
 
+public struct QuickReviewState: Identifiable, Equatable {
+    public let id = UUID()
+    public let entry: BrowserEntry
+    public let pane: PaneSide
+    public let sourceEndpointName: String
+}
+
 public struct PaneModel {
     public var selectedEndpointID: String?
     public var currentLocation: RemoteLocation?
@@ -135,8 +142,11 @@ public struct PaneModel {
 
 @MainActor
 public final class AppState: ObservableObject {
+    public static let autoPreviewMaxBytes: Int64 = 25 * 1024 * 1024
+
     public let deviceManager = DeviceManager()
     private let transferService: UnifiedTransferService
+    public let previewCache: PreviewCacheService
 
     @Published public var leftPane = PaneModel()
     @Published public var rightPane = PaneModel()
@@ -154,20 +164,40 @@ public final class AppState: ObservableObject {
     @Published public var toast: ToastState?
     @Published public var isEjecting: Bool = false
     @Published public var showTransferQueue: Bool = true
-    @Published public var showInspector: Bool = false
+    @Published public var showInspector: Bool = false {
+        didSet {
+            if showInspector {
+                syncInspectorPreview()
+            } else if activeReview == nil {
+                cancelActivePreviewLoad()
+            }
+        }
+    }
+    @Published public var activeReview: QuickReviewState?
+    @Published public var previewEntryID: String?
+    @Published public var previewResolvedURL: URL?
+    @Published public var previewIsLoading: Bool = false
+    @Published public var previewProgress: Double = 0
+    @Published public var previewDownloadedBytes: Int64 = 0
+    @Published public var previewTotalBytes: Int64 = 0
+    @Published public var previewErrorMessage: String?
 
     public var activeInternalDrag: (pane: PaneSide, entries: [BrowserEntry])?
 
     private var controls: [UUID: TransferControl] = [:]
     private var cancellables: Set<AnyCancellable> = []
     private var toastDismissTask: Task<Void, Never>?
+    private var previewControl: TransferControl?
+    private var previewTask: Task<Void, Never>?
 
     public init() {
-        self.transferService = UnifiedTransferService(
+        let transferService = UnifiedTransferService(
             mtpService: deviceManager.mtpService,
             adbService: deviceManager.adbService,
             iosService: deviceManager.iosService
         )
+        self.transferService = transferService
+        self.previewCache = PreviewCacheService(transferService: transferService)
 
         // Default Left Pane to Your Mac
         let macEndpoint = StorageEndpoint.macHome()
@@ -254,6 +284,7 @@ public final class AppState: ObservableObject {
     public func setActivePane(_ side: PaneSide) {
         if activePane != side {
             activePane = side
+            syncInspectorPreview()
         }
     }
 
@@ -281,12 +312,14 @@ public final class AppState: ObservableObject {
         activePane = side
         let ids = Set(filteredEntries(for: side).map(\.id))
         updatePane(side) { $0.selection = ids }
+        syncInspectorPreview()
     }
 
     public func invertSelection(in side: PaneSide) {
         activePane = side
         let visibleIDs = Set(filteredEntries(for: side).map(\.id))
         updatePane(side) { $0.selection = visibleIDs.subtracting($0.selection) }
+        syncInspectorPreview()
     }
 
     public func copyPathToClipboard(_ entry: BrowserEntry) {
@@ -714,22 +747,255 @@ public final class AppState: ObservableObject {
             $0.selection = sel
             $0.lastClickedID = entry.id
         }
+        syncInspectorPreview()
     }
 
     public func clearSelection(_ side: PaneSide) {
         activePane = side
         updatePane(side) { $0.selection = [] }
+        syncInspectorPreview()
     }
 
     public func openEntry(_ entry: BrowserEntry, in side: PaneSide) {
         activePane = side
         if entry.isDirectory && !entry.isPackage {
             navigate(side: side, to: entry.location)
-        } else if let localURL = entry.localURL {
-            NSWorkspace.shared.open(localURL)
         } else {
-            // For remote files on Android/iOS, double-click copies to the opposite pane if writable.
-            transfer(entries: [entry], from: side, to: side.other, mode: .copy)
+            openQuickReview(entry, in: side)
+        }
+    }
+
+    // MARK: - Remote & Local Content Preview
+
+    public func syncInspectorPreview() {
+        if let review = activeReview {
+            loadPreviewContent(for: review.entry, forceDownload: false)
+            return
+        }
+        guard showInspector else { return }
+        let selected = selectedEntries(for: activePane)
+        guard selected.count == 1,
+              let entry = selected.first,
+              !entry.isDirectory || entry.isPackage else {
+            cancelActivePreviewLoad()
+            previewEntryID = nil
+            previewResolvedURL = nil
+            previewErrorMessage = nil
+            previewProgress = 0
+            previewDownloadedBytes = 0
+            previewTotalBytes = 0
+            return
+        }
+        loadPreviewContent(for: entry, forceDownload: false)
+    }
+
+    public func loadPreviewContent(for entry: BrowserEntry, forceDownload: Bool) {
+        guard !entry.isDirectory || entry.isPackage else {
+            cancelActivePreviewLoad()
+            return
+        }
+
+        if previewEntryID == entry.id,
+           let existing = previewResolvedURL,
+           !previewIsLoading,
+           FileManager.default.fileExists(atPath: existing.path)
+        {
+            return
+        }
+
+        if previewEntryID == entry.id && previewIsLoading {
+            return
+        }
+
+        cancelActivePreviewLoad()
+
+        previewEntryID = entry.id
+        previewErrorMessage = nil
+        previewProgress = 0
+        previewDownloadedBytes = 0
+        previewTotalBytes = max(0, entry.size)
+
+        if let ready = previewCache.existingReadableURL(for: entry) {
+            previewResolvedURL = ready
+            previewIsLoading = false
+            previewProgress = 1.0
+            previewDownloadedBytes = max(0, entry.size)
+            return
+        }
+
+        previewResolvedURL = nil
+
+        if !forceDownload && entry.size > Self.autoPreviewMaxBytes {
+            return
+        }
+
+        startPreviewFetch(for: entry, openInAppWhenDone: false)
+    }
+
+    public func cancelActivePreviewLoad() {
+        previewControl?.cancel()
+        previewTask?.cancel()
+        previewControl = nil
+        previewTask = nil
+        previewIsLoading = false
+    }
+
+    public func openQuickReview(_ entry: BrowserEntry, in side: PaneSide) {
+        activePane = side
+        if entry.isDirectory && !entry.isPackage {
+            navigate(side: side, to: entry.location)
+            return
+        }
+        updatePane(side) {
+            $0.selection = [entry.id]
+            $0.lastClickedID = entry.id
+        }
+        let sourceName = endpoint(for: side)?.name ?? "Device"
+        activeReview = QuickReviewState(entry: entry, pane: side, sourceEndpointName: sourceName)
+        loadPreviewContent(for: entry, forceDownload: true)
+    }
+
+    public func closeQuickReview() {
+        activeReview = nil
+        if !showInspector {
+            cancelActivePreviewLoad()
+        } else {
+            syncInspectorPreview()
+        }
+    }
+
+    private func reviewableEntries(for side: PaneSide) -> [BrowserEntry] {
+        filteredEntries(for: side).filter { !$0.isDirectory || $0.isPackage }
+    }
+
+    public func canStepQuickReview(delta: Int) -> Bool {
+        guard let review = activeReview else { return false }
+        let items = reviewableEntries(for: review.pane)
+        guard let idx = items.firstIndex(where: { $0.id == review.entry.id }) else { return false }
+        let target = idx + delta
+        return target >= 0 && target < items.count
+    }
+
+    public func stepQuickReview(delta: Int) {
+        guard let review = activeReview else { return }
+        let items = reviewableEntries(for: review.pane)
+        guard let idx = items.firstIndex(where: { $0.id == review.entry.id }) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < items.count else { return }
+        let nextEntry = items[target]
+        updatePane(review.pane) {
+            $0.selection = [nextEntry.id]
+            $0.lastClickedID = nextEntry.id
+        }
+        let sourceName = endpoint(for: review.pane)?.name ?? review.sourceEndpointName
+        activeReview = QuickReviewState(entry: nextEntry, pane: review.pane, sourceEndpointName: sourceName)
+        loadPreviewContent(for: nextEntry, forceDownload: false)
+    }
+
+    public func openInDefaultApp(_ entry: BrowserEntry, in side: PaneSide) {
+        activePane = side
+        if entry.isDirectory && !entry.isPackage {
+            navigate(side: side, to: entry.location)
+            return
+        }
+        if let ready = previewCache.existingReadableURL(for: entry) {
+            NSWorkspace.shared.open(ready)
+            return
+        }
+
+        let sourceName = endpoint(for: side)?.name ?? "Device"
+        if activeReview == nil {
+            activeReview = QuickReviewState(entry: entry, pane: side, sourceEndpointName: sourceName)
+        }
+        showToast(
+            "Preparing to open '\(entry.name)'...",
+            subtitle: "Caching temporary copy from \(sourceName)",
+            icon: "arrow.up.forward.app",
+            style: .info
+        )
+        startPreviewFetch(for: entry, openInAppWhenDone: true)
+    }
+
+    private func startPreviewFetch(for entry: BrowserEntry, openInAppWhenDone: Bool) {
+        cancelActivePreviewLoad()
+
+        let control = TransferControl()
+        previewEntryID = entry.id
+        previewResolvedURL = nil
+        previewErrorMessage = nil
+        previewProgress = 0
+        previewDownloadedBytes = 0
+        previewTotalBytes = max(0, entry.size)
+        previewIsLoading = true
+        previewControl = control
+
+        let cache = previewCache
+        let onProgress: @Sendable (Int64, Int64) -> Void = { [weak self] downloaded, total in
+            guard let owner = self else { return }
+            Task { @MainActor in
+                guard owner.previewEntryID == entry.id else { return }
+                owner.previewDownloadedBytes = downloaded
+                let denom = total > 0 ? total : max(1, entry.size)
+                owner.previewTotalBytes = denom
+                if denom > 0 {
+                    owner.previewProgress = min(1.0, max(0.0, Double(downloaded) / Double(denom)))
+                }
+            }
+        }
+
+        previewTask = Task { [weak self] in
+            guard let owner = self else { return }
+            do {
+                let url = try await cache.resolvePreviewURL(for: entry, control: control, onProgress: onProgress)
+                await MainActor.run {
+                    guard owner.previewEntryID == entry.id else {
+                        if openInAppWhenDone {
+                            NSWorkspace.shared.open(url)
+                        }
+                        return
+                    }
+                    owner.previewResolvedURL = url
+                    owner.previewIsLoading = false
+                    owner.previewProgress = 1.0
+                    owner.previewDownloadedBytes = max(owner.previewDownloadedBytes, entry.size)
+                    owner.previewControl = nil
+                    owner.previewTask = nil
+                    if openInAppWhenDone {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard owner.previewEntryID == entry.id else { return }
+                    owner.previewIsLoading = false
+                    owner.previewControl = nil
+                    owner.previewTask = nil
+                }
+            } catch {
+                await MainActor.run {
+                    if owner.previewEntryID == entry.id {
+                        if case TransferError.cancelled = error {
+                            owner.previewIsLoading = false
+                        } else {
+                            owner.previewIsLoading = false
+                            owner.previewErrorMessage = error.localizedDescription
+                        }
+                    }
+                    owner.previewControl = nil
+                    owner.previewTask = nil
+                    if case TransferError.cancelled = error {
+                        return
+                    }
+                    if openInAppWhenDone {
+                        owner.showToast(
+                            "Could not open '\(entry.name)'",
+                            subtitle: error.localizedDescription,
+                            icon: "exclamationmark.triangle.fill",
+                            style: .error
+                        )
+                    }
+                }
+            }
         }
     }
 

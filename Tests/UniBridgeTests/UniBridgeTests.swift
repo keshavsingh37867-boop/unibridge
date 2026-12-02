@@ -488,4 +488,55 @@ struct UniBridgeTests {
         _ = await ios.discoverEndpoints()
         _ = await adb.discoverEndpoints()
     }
+
+    @Test("PreviewCacheService resolves local items directly and manages deterministic cache paths")
+    func previewCacheLifecycle() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileURL = root.appendingPathComponent("sample.txt")
+        try Data("hello preview".utf8).write(to: fileURL)
+
+        let cacheDir = root.appendingPathComponent("cache", isDirectory: true)
+        let unified = UnifiedTransferService(
+            mtpService: AndroidMTPService(),
+            adbService: AndroidADBService(),
+            iosService: IOSDeviceService()
+        )
+        let cache = PreviewCacheService(transferService: unified, cacheDirectory: cacheDir)
+
+        let localEntry = BrowserEntry(
+            id: fileURL.path,
+            name: "sample.txt",
+            isDirectory: false,
+            size: 13,
+            modifiedDate: Date(timeIntervalSince1970: 1_700_000_000),
+            location: .local(fileURL)
+        )
+        let resolvedLocal = try await cache.resolvePreviewURL(for: localEntry)
+        #expect(resolvedLocal == fileURL)
+
+        let remoteEntry = BrowserEntry(
+            id: "adb::SER1::/sdcard/DCIM/trip.jpg",
+            name: "trip.jpg",
+            isDirectory: false,
+            size: 5,
+            modifiedDate: Date(timeIntervalSince1970: 1_700_000_100),
+            location: .adb(serial: "SER1", path: "/sdcard/DCIM/trip.jpg"),
+            remotePath: "/sdcard/DCIM/trip.jpg"
+        )
+        let expectedPath = cache.cacheFileURL(for: remoteEntry)
+        #expect(expectedPath.lastPathComponent == "trip.jpg")
+        #expect(cache.existingReadableURL(for: remoteEntry) == nil)
+
+        try FileManager.default.createDirectory(at: expectedPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("wrong".utf8).write(to: expectedPath)
+        #expect(cache.existingReadableURL(for: remoteEntry) == expectedPath)
+
+        try Data("bad-size".utf8).write(to: expectedPath)
+        #expect(cache.existingReadableURL(for: remoteEntry) == nil)
+
+        cache.clearCache()
+        #expect(!FileManager.default.fileExists(atPath: cacheDir.path))
+    }
 }
