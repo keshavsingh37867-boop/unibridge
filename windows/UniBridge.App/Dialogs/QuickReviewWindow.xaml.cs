@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using UniBridge.App.ViewModels;
 using UniBridge.Core.Models;
+using UniBridge.Core.Services;
 
 namespace UniBridge.App.Dialogs;
 
