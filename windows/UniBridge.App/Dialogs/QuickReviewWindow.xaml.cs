@@ -316,7 +316,7 @@ public partial class QuickReviewWindow : Window
         int target = idx + delta;
         if (idx < 0 || target < 0 || target >= items.Count) return;
         var next = items[target];
-        _pane.UpdateSelection([next]);
+        _pane.UpdateSelection([new BrowserEntryViewModel(next)]);
         await LoadEntryAsync(next, forceDownload: false);
     }
 
