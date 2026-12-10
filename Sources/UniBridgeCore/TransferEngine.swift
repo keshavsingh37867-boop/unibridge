@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum TransferError: LocalizedError, Sendable {
@@ -6,6 +7,7 @@ public enum TransferError: LocalizedError, Sendable {
     case destinationInsideSource(String)
     case fat32FileTooLarge(fileName: String, size: Int64)
     case insufficientSpace(required: Int64, available: Int64)
+    case checksumMismatch(fileName: String, expected: String, actual: String)
     case ioError(String)
     case cancelled
 
@@ -24,6 +26,8 @@ public enum TransferError: LocalizedError, Sendable {
             let req = FormattingHelpers.formatByteCount(required)
             let avail = FormattingHelpers.formatByteCount(available)
             return "Not enough free space on destination (\(avail) available, \(req) required)."
+        case .checksumMismatch(let fileName, let expected, let actual):
+            return "SHA-256 verification failed for '\(fileName)' (expected \(expected.prefix(12))..., got \(actual.prefix(12))...)."
         case .ioError(let message):
             return message
         case .cancelled:
@@ -114,9 +118,35 @@ public struct TransferProgressSnapshot: Sendable {
     public let totalFiles: Int
     public let filesCompleted: Int
     public let filesSkipped: Int
+    public let filesVerified: Int
     public let currentFileName: String
     public let speedBytesPerSecond: Double
     public let estimatedSecondsRemaining: Double?
+    public let lastVerifiedSHA256: String?
+
+    public init(
+        totalBytes: Int64,
+        bytesTransferred: Int64,
+        totalFiles: Int,
+        filesCompleted: Int,
+        filesSkipped: Int,
+        filesVerified: Int = 0,
+        currentFileName: String,
+        speedBytesPerSecond: Double,
+        estimatedSecondsRemaining: Double?,
+        lastVerifiedSHA256: String? = nil
+    ) {
+        self.totalBytes = totalBytes
+        self.bytesTransferred = bytesTransferred
+        self.totalFiles = totalFiles
+        self.filesCompleted = filesCompleted
+        self.filesSkipped = filesSkipped
+        self.filesVerified = filesVerified
+        self.currentFileName = currentFileName
+        self.speedBytesPerSecond = speedBytesPerSecond
+        self.estimatedSecondsRemaining = estimatedSecondsRemaining
+        self.lastVerifiedSHA256 = lastVerifiedSHA256
+    }
 }
 
 /// Chunked file/folder transfer engine supporting real-time speed/ETA, pause/resume, cancel cleanup,
@@ -137,6 +167,7 @@ public final class TransferEngine: Sendable {
         mode: TransferMode,
         conflictPolicy: ConflictPolicy,
         destinationFileSystemHint: String? = nil,
+        verifySHA256: Bool = false,
         control: TransferControl,
         onProgress: @escaping @Sendable (TransferProgressSnapshot) async -> Void,
         onConflict: @escaping @Sendable (ConflictPrompt) async -> (ConflictResolution, applyToAll: Bool)
@@ -262,17 +293,22 @@ public final class TransferEngine: Sendable {
                 try fm.moveItem(at: fileEntry.source, to: resolvedDest)
                 tracker.recordChunk(bytes: fileEntry.size, elapsedSeconds: 0)
                 tracker.recordFileCompleted()
+                if verifySHA256 {
+                    let digest = try await ChecksumService.sha256Hex(ofLocalURL: resolvedDest, control: control)
+                    tracker.recordFileVerified(sha256: digest)
+                }
                 await onProgress(tracker.snapshot(currentFileName: fileEntry.source.lastPathComponent))
                 continue
             }
 
-            // Stream copy into a staging temp file, then move into final path only on 100% completion.
+            // Stream copy into a staging temp file, optionally verify SHA-256, then move into final path on 100% completion.
             let tempURL = parentDir.appendingPathComponent(".unibridge.\(UUID().uuidString).part")
             let currentName = fileEntry.source.lastPathComponent
             do {
-                try await copyFileChunked(
+                let sourceSHA = try await copyFileChunked(
                     from: fileEntry.source,
                     to: tempURL,
+                    computeSHA256: verifySHA256,
                     control: control
                 ) { chunkBytes, chunkSeconds in
                     if let snapshot = tracker.recordChunkAndMaybeSnapshot(
@@ -282,6 +318,23 @@ public final class TransferEngine: Sendable {
                     ) {
                         await onProgress(snapshot)
                     }
+                }
+
+                if verifySHA256, let sourceSHA {
+                    await onProgress(tracker.snapshot(currentFileName: "Verifying SHA-256: \(currentName)"))
+                    let verification = try await ChecksumService.verifyLocalFile(
+                        at: tempURL,
+                        expectedSHA256: sourceSHA,
+                        control: control
+                    )
+                    guard verification.matches else {
+                        throw TransferError.checksumMismatch(
+                            fileName: currentName,
+                            expected: sourceSHA,
+                            actual: verification.actual
+                        )
+                    }
+                    tracker.recordFileVerified(sha256: verification.actual)
                 }
 
                 // Preserve modification date if supported by target filesystem.
@@ -327,17 +380,20 @@ public final class TransferEngine: Sendable {
     private func copyFileChunked(
         from source: URL,
         to tempDestination: URL,
+        computeSHA256: Bool,
         control: TransferControl,
         onChunk: @escaping @Sendable (Int, TimeInterval) async -> Void
-    ) async throws {
+    ) async throws -> String? {
         let size = chunkSize
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) {
             let srcHandle = try FileHandle(forReadingFrom: source)
             defer { try? srcHandle.close() }
 
             FileManager.default.createFile(atPath: tempDestination.path, contents: nil)
             let dstHandle = try FileHandle(forWritingTo: tempDestination)
             defer { try? dstHandle.close() }
+
+            var hasher: SHA256? = computeSHA256 ? SHA256() : nil
 
             while true {
                 try await control.waitIfPaused()
@@ -348,12 +404,14 @@ public final class TransferEngine: Sendable {
                     break
                 }
                 try dstHandle.write(contentsOf: data)
+                hasher?.update(data: data)
 
                 let elapsed = Date().timeIntervalSince(start)
                 await onChunk(data.count, elapsed)
             }
 
             try dstHandle.synchronize()
+            return hasher?.finalize().map { String(format: "%02x", $0) }.joined()
         }.value
     }
 
@@ -482,6 +540,8 @@ private final class TransferProgressTracker: @unchecked Sendable {
     private var bytesTransferred: Int64 = 0
     private var filesCompleted: Int = 0
     private var filesSkipped: Int = 0
+    private var filesVerified: Int = 0
+    private var lastVerifiedSHA256: String?
     private var emaSpeed: Double = 0
     private var lastEmitTime: Date = .distantPast
 
@@ -500,6 +560,13 @@ private final class TransferProgressTracker: @unchecked Sendable {
     func recordFileCompleted() {
         lock.withLock {
             filesCompleted += 1
+        }
+    }
+
+    func recordFileVerified(sha256: String) {
+        lock.withLock {
+            filesVerified += 1
+            lastVerifiedSHA256 = sha256
         }
     }
 
@@ -554,9 +621,11 @@ private final class TransferProgressTracker: @unchecked Sendable {
             totalFiles: totalFiles,
             filesCompleted: filesCompleted,
             filesSkipped: filesSkipped,
+            filesVerified: filesVerified,
             currentFileName: currentFileName,
             speedBytesPerSecond: emaSpeed,
-            estimatedSecondsRemaining: eta
+            estimatedSecondsRemaining: eta,
+            lastVerifiedSHA256: lastVerifiedSHA256
         )
     }
 }

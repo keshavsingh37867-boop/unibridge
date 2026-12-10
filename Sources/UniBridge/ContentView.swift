@@ -65,6 +65,12 @@ struct ContentView: View {
         .sheet(item: $state.activeReview) { review in
             QuickReviewSheet(state: state, review: review)
         }
+        .sheet(isPresented: $state.showWiFiPairingSheet) {
+            WiFiPairingSheet(state: state)
+        }
+        .sheet(isPresented: $state.showFolderSyncSheet) {
+            FolderSyncSheet(state: state)
+        }
         .alert(item: $state.deletePrompt) { prompt in
             Alert(
                 title: Text("Delete \(prompt.entries.count) item(s)?"),
@@ -102,9 +108,9 @@ struct ContentView: View {
                     .font(.title2)
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("UniBridge")
+                    Text("UniBridge v3.0")
                         .font(.headline)
-                    Text("Mac • USB/OTG • Android • iOS")
+                    Text("Mac • USB/OTG • Android • iOS • Wi-Fi/LAN")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -131,9 +137,36 @@ struct ContentView: View {
             Spacer()
 
             Button {
+                state.showWiFiPairingSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: state.deviceManager.wifiServer.isRunning ? "wifi" : "qrcode")
+                        .foregroundStyle(state.deviceManager.wifiServer.isRunning ? Color.green : Color.cyan)
+                    Text(state.deviceManager.wifiServer.isRunning ? "Wi-Fi Live" : "Wi-Fi / QR")
+                }
+            }
+            .buttonStyle(.bordered)
+            .help("Wi-Fi / LAN transfer & QR pairing (Cmd+Shift+W)")
+
+            Button {
+                state.showFolderSyncSheet = true
+            } label: {
+                Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.bordered)
+            .help("Smart incremental folder sync between panes (Cmd+Shift+Y)")
+
+            Toggle(isOn: $state.verifySHA256) {
+                Label("SHA-256", systemImage: state.verifySHA256 ? "checkmark.shield.fill" : "shield")
+            }
+            .toggleStyle(.button)
+            .tint(state.verifySHA256 ? .green : .secondary)
+            .help("Verify copied and synced files using SHA-256 checksums (Cmd+Shift+V)")
+
+            Button {
                 state.swapPanes()
             } label: {
-                Label("Swap Panes", systemImage: "arrow.left.arrow.right")
+                Label("Swap", systemImage: "arrow.left.arrow.right")
             }
             .buttonStyle(.bordered)
             .help("Swap left and right device panes (Cmd+Shift+S)")

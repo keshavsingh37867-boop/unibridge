@@ -9,9 +9,9 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>UniBridge</AssemblyName>
     <RootNamespace>UniBridge.App</RootNamespace>
-    <Version>2.1.0</Version>
+    <Version>3.0.0</Version>
     <Product>UniBridge</Product>
-    <Description>Universal Cross-Device File Transfer for Windows, USB Pendrives, Android, and iOS</Description>
+    <Description>Universal Cross-Device File Transfer, Wi-Fi/LAN QR Sharing, Smart Folder Sync &amp; SHA-256 Verification</Description>
     <ApplicationIcon Condition="Exists('Assets\UniBridge.ico')">Assets\UniBridge.ico</ApplicationIcon>
   </PropertyGroup>
 

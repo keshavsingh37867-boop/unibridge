@@ -94,6 +94,11 @@ public sealed class BrowserEntryViewModel : ObservableObject
     public string DisplayDate => Entry.ModifiedDate == DateTime.MinValue
         ? "--"
         : Entry.ModifiedDate.ToString("yyyy-MM-dd HH:mm");
+
+    public bool HasRelativeSearchPath => !string.IsNullOrEmpty(Entry.RelativeSearchPath);
+    public string RelativeSearchPathText => string.IsNullOrEmpty(Entry.RelativeSearchPath)
+        ? string.Empty
+        : $"in {Entry.RelativeSearchPath}";
     public string ExtensionBadge => !Entry.IsDirectory && !string.IsNullOrEmpty(Entry.FileExtension)
         ? Entry.FileExtension.ToUpperInvariant()
         : "";
@@ -119,6 +124,29 @@ public sealed class BrowserEntryViewModel : ObservableObject
     }
 
     public bool HasThumbnail => Thumbnail is not null;
+
+    public void SetThumbnailBytes(byte[] jpegBytes)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 140;
+            bmp.StreamSource = new MemoryStream(jpegBytes);
+            bmp.EndInit();
+            bmp.Freeze();
+
+            _thumbnail = bmp;
+            _thumbnailLoaded = true;
+            OnPropertyChanged(nameof(Thumbnail));
+            OnPropertyChanged(nameof(HasThumbnail));
+        }
+        catch
+        {
+            _thumbnailLoaded = true;
+        }
+    }
 
     public BrowserEntryViewModel(BrowserEntry entry)
     {
@@ -243,6 +271,58 @@ public sealed class TransferJobViewModel : ObservableObject
         }
     }
 
+    private bool _isSyncMode;
+    public bool IsSyncMode
+    {
+        get => _isSyncMode;
+        set
+        {
+            if (SetProperty(ref _isSyncMode, value))
+            {
+                OnPropertyChanged(nameof(ModeBadgeText));
+            }
+        }
+    }
+
+    private bool _verifySha256;
+    public bool VerifySha256
+    {
+        get => _verifySha256;
+        set
+        {
+            if (SetProperty(ref _verifySha256, value))
+            {
+                OnPropertyChanged(nameof(HasVerifiedBadge));
+                OnPropertyChanged(nameof(VerifiedBadgeText));
+            }
+        }
+    }
+
+    private int _filesVerified;
+    public int FilesVerified
+    {
+        get => _filesVerified;
+        set
+        {
+            if (SetProperty(ref _filesVerified, value))
+            {
+                OnPropertyChanged(nameof(HasVerifiedBadge));
+                OnPropertyChanged(nameof(VerifiedBadgeText));
+            }
+        }
+    }
+
+    private string? _lastVerifiedSha256;
+    public string? LastVerifiedSha256
+    {
+        get => _lastVerifiedSha256;
+        set => SetProperty(ref _lastVerifiedSha256, value);
+    }
+
+    public string ModeBadgeText => IsSyncMode ? "SYNC" : string.Empty;
+    public bool HasVerifiedBadge => VerifySha256 && (_filesVerified > 0 || State == TransferState.Completed);
+    public string VerifiedBadgeText => _filesVerified > 0 ? $"SHA-256 ({_filesVerified})" : "SHA-256";
+
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
     public bool IsActive => State is TransferState.Queued or TransferState.Preparing or TransferState.Transferring or TransferState.Paused;
     public bool IsPaused => State == TransferState.Paused;
@@ -313,16 +393,28 @@ public sealed class TransferJobViewModel : ObservableObject
         var speedPart = FormattingHelpers.FormatSpeed(snap.SpeedBytesPerSecond);
         var etaPart = FormattingHelpers.FormatDuration(snap.EstimatedSecondsRemaining);
         StatsLine = $"{bytesPart}  •  {filesPart}  •  {speedPart}  •  ETA {etaPart}";
+        if (snap.FilesVerified > _filesVerified)
+        {
+            FilesVerified = snap.FilesVerified;
+        }
+        if (!string.IsNullOrEmpty(snap.LastVerifiedSha256))
+        {
+            LastVerifiedSha256 = snap.LastVerifiedSha256;
+        }
     }
 }
 
 public sealed class PaneViewModel : ObservableObject
 {
     private readonly UnifiedTransferService _transferService;
+    private readonly ThumbnailService _thumbnailService;
+    private readonly DeepSearchService _deepSearchService;
     private readonly List<RemoteLocation> _backStack = [];
     private readonly List<RemoteLocation> _forwardStack = [];
     private List<BrowserEntry> _rawEntries = [];
     private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _deepSearchCts;
+    private CancellationTokenSource? _thumbCts;
     private bool _suppressEndpointSelection;
 
     public string PaneTitle { get; }
@@ -445,10 +537,68 @@ public sealed class PaneViewModel : ObservableObject
         {
             if (SetProperty(ref _searchQuery, value))
             {
-                ApplyFilter();
+                OnPropertyChanged(nameof(HasFiltersActive));
+                if (IsDeepSearch && !string.IsNullOrWhiteSpace(_searchQuery))
+                {
+                    TriggerDeepSearch();
+                }
+                else
+                {
+                    _deepSearchCts?.Cancel();
+                    DeepSearchStatusText = null;
+                    IsDeepSearching = false;
+                    ApplyFilter();
+                }
             }
         }
     }
+
+    private bool _isDeepSearch;
+    public bool IsDeepSearch
+    {
+        get => _isDeepSearch;
+        set
+        {
+            if (SetProperty(ref _isDeepSearch, value))
+            {
+                OnPropertyChanged(nameof(HasDeepSearchStatus));
+                if (_isDeepSearch && !string.IsNullOrWhiteSpace(SearchQuery))
+                {
+                    TriggerDeepSearch();
+                }
+                else if (!_isDeepSearch)
+                {
+                    _deepSearchCts?.Cancel();
+                    IsDeepSearching = false;
+                    DeepSearchStatusText = null;
+                    ApplyFilter();
+                }
+            }
+        }
+    }
+
+    private bool _isDeepSearching;
+    public bool IsDeepSearching
+    {
+        get => _isDeepSearching;
+        set => SetProperty(ref _isDeepSearching, value);
+    }
+
+    private string? _deepSearchStatusText;
+    public string? DeepSearchStatusText
+    {
+        get => _deepSearchStatusText;
+        set
+        {
+            if (SetProperty(ref _deepSearchStatusText, value))
+            {
+                OnPropertyChanged(nameof(HasDeepSearchStatus));
+            }
+        }
+    }
+
+    public bool HasDeepSearchStatus => IsDeepSearch && !string.IsNullOrEmpty(_deepSearchStatusText);
+    public bool CanRevealInContainingFolder => SelectedEntries.Count == 1 && !string.IsNullOrEmpty(SelectedEntries[0].RelativeSearchPath);
 
     private bool _showHidden;
     public bool ShowHidden
@@ -603,12 +753,20 @@ public sealed class PaneViewModel : ObservableObject
     public ICommand SetGridViewCommand { get; }
     public ICommand ResetFiltersCommand { get; }
     public ICommand ClearSearchCommand { get; }
+    public ICommand ToggleDeepSearchCommand { get; }
 
-    public PaneViewModel(string paneTitle, bool isLeftPane, UnifiedTransferService transferService)
+    public PaneViewModel(
+        string paneTitle,
+        bool isLeftPane,
+        UnifiedTransferService transferService,
+        ThumbnailService? thumbnailService = null,
+        DeepSearchService? deepSearchService = null)
     {
         PaneTitle = paneTitle;
         IsLeftPane = isLeftPane;
         _transferService = transferService;
+        _thumbnailService = thumbnailService ?? new ThumbnailService();
+        _deepSearchService = deepSearchService ?? new DeepSearchService();
 
         BackCommand = new AsyncRelayCommand(GoBackAsync, () => CanNavigateBack);
         ForwardCommand = new AsyncRelayCommand(GoForwardAsync, () => CanNavigateForward);
@@ -622,8 +780,14 @@ public sealed class PaneViewModel : ObservableObject
             _searchQuery = string.Empty;
             OnPropertyChanged(nameof(SearchQuery));
             ActiveCategory = EntryCategory.All;
+            if (IsDeepSearch)
+            {
+                IsDeepSearch = false;
+            }
+            ApplyFilter();
         });
         ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty);
+        ToggleDeepSearchCommand = new RelayCommand(() => IsDeepSearch = !IsDeepSearch);
 
         PopulateQuickFolders();
     }
@@ -660,6 +824,7 @@ public sealed class PaneViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectionBarText));
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(IsSingleSelection));
+        OnPropertyChanged(nameof(CanRevealInContainingFolder));
         SelectionChanged?.Invoke(this);
         RelayCommand.RaiseCanExecuteChanged();
     }
@@ -712,6 +877,12 @@ public sealed class PaneViewModel : ObservableObject
 
     public async Task NavigateToAsync(RemoteLocation location, bool recordHistory = true)
     {
+        _deepSearchCts?.Cancel();
+        if (_isDeepSearching || !string.IsNullOrEmpty(_deepSearchStatusText))
+        {
+            IsDeepSearching = false;
+            DeepSearchStatusText = null;
+        }
         _loadCts?.Cancel();
         _loadCts = new CancellationTokenSource();
         var ct = _loadCts.Token;
@@ -768,6 +939,99 @@ public sealed class PaneViewModel : ObservableObject
         }
     }
 
+    public async Task RevealInContainingFolderAsync(BrowserEntry? entry = null)
+    {
+        var target = entry ?? (SelectedEntries.Count == 1 ? SelectedEntries[0] : null);
+        if (target is null) return;
+
+        var parentLoc = DeepSearchService.GetParentFolderLocation(target);
+        _deepSearchCts?.Cancel();
+        _isDeepSearch = false;
+        _isDeepSearching = false;
+        _deepSearchStatusText = null;
+        _searchQuery = string.Empty;
+        OnPropertyChanged(nameof(IsDeepSearch));
+        OnPropertyChanged(nameof(IsDeepSearching));
+        OnPropertyChanged(nameof(DeepSearchStatusText));
+        OnPropertyChanged(nameof(HasDeepSearchStatus));
+        OnPropertyChanged(nameof(SearchQuery));
+        OnPropertyChanged(nameof(HasFiltersActive));
+
+        await NavigateToAsync(parentLoc, recordHistory: true);
+    }
+
+    private void TriggerDeepSearch()
+    {
+        var loc = CurrentLocation;
+        var q = SearchQuery.Trim();
+        if (loc is null || string.IsNullOrEmpty(q)) return;
+
+        _deepSearchCts?.Cancel();
+        _deepSearchCts = new CancellationTokenSource();
+        var ct = _deepSearchCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(260, ct).ConfigureAwait(false);
+                var ui = Application.Current?.Dispatcher;
+                void Dispatch(Action action)
+                {
+                    if (ui is not null) _ = ui.BeginInvoke(action);
+                    else action();
+                }
+
+                Dispatch(() =>
+                {
+                    IsDeepSearching = true;
+                    DeepSearchStatusText = $"Searching subfolders of '{loc.Path}' for \"{q}\"...";
+                });
+
+                var progress = new Progress<List<BrowserEntry>>(partial =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    var snapshot = partial.ToList();
+                    Dispatch(() =>
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        PopulateEntries(snapshot, snapshot);
+                        DeepSearchStatusText = $"Deep search: {snapshot.Count} matches in subfolders";
+                    });
+                });
+
+                var finalResults = await _deepSearchService
+                    .SearchAsync(loc, q, ShowHidden, _transferService, 300, progress, ct)
+                    .ConfigureAwait(false);
+
+                if (ct.IsCancellationRequested) return;
+                Dispatch(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    PopulateEntries(finalResults, finalResults);
+                    IsDeepSearching = false;
+                    DeepSearchStatusText = $"Deep search found {finalResults.Count} match{(finalResults.Count == 1 ? "" : "es")}";
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by newer search
+            }
+            catch (Exception ex)
+            {
+                var ui = Application.Current?.Dispatcher;
+                if (ui is not null)
+                {
+                    _ = ui.BeginInvoke(() =>
+                    {
+                        IsDeepSearching = false;
+                        DeepSearchStatusText = $"Deep search failed: {ex.Message}";
+                    });
+                }
+            }
+        }, ct);
+    }
+
     public async Task RefreshAsync()
     {
         if (CurrentLocation is not null)
@@ -807,27 +1071,81 @@ public sealed class PaneViewModel : ObservableObject
 
     private void ApplyFilter()
     {
-        VisibleEntries.Clear();
+        if (IsDeepSearch && !string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            return;
+        }
+
         var q = SearchQuery.Trim();
         IEnumerable<BrowserEntry> searchFiltered = string.IsNullOrWhiteSpace(q)
             ? _rawEntries
             : _rawEntries.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
 
-        foreach (var entry in searchFiltered.Where(e => BrowserEntryViewModel.MatchesCategory(e, ActiveCategory)))
+        PopulateEntries(searchFiltered.ToList(), searchFiltered);
+    }
+
+    private void PopulateEntries(IReadOnlyList<BrowserEntry> sourceForCategory, IEnumerable<BrowserEntry> filterBase)
+    {
+        VisibleEntries.Clear();
+        var viewModels = new List<BrowserEntryViewModel>();
+        foreach (var entry in sourceForCategory.Where(e => BrowserEntryViewModel.MatchesCategory(e, ActiveCategory)))
         {
-            VisibleEntries.Add(new BrowserEntryViewModel(entry));
+            var vm = new BrowserEntryViewModel(entry);
+            VisibleEntries.Add(vm);
+            viewModels.Add(vm);
         }
 
-        RebuildCategoryChips(searchFiltered);
+        RebuildCategoryChips(filterBase);
         SelectedEntries = [];
         OnPropertyChanged(nameof(SelectionSummary));
         OnPropertyChanged(nameof(SelectionBarText));
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(IsSingleSelection));
+        OnPropertyChanged(nameof(CanRevealInContainingFolder));
         OnPropertyChanged(nameof(HasFiltersActive));
         OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(IsEmpty));
         SelectionChanged?.Invoke(this);
+
+        LoadThumbnailsAsync(viewModels);
+    }
+
+    private void LoadThumbnailsAsync(IReadOnlyList<BrowserEntryViewModel> entries)
+    {
+        _thumbCts?.Cancel();
+        _thumbCts = new CancellationTokenSource();
+        var ct = _thumbCts.Token;
+
+        var remoteCandidates = entries
+            .Where(vm => !vm.Entry.Location.IsLocal && ThumbnailService.SupportsThumbnail(vm.Name, vm.IsDirectory))
+            .Take(80)
+            .ToList();
+
+        if (remoteCandidates.Count == 0) return;
+
+        var ui = Application.Current?.Dispatcher;
+        _ = Task.Run(async () =>
+        {
+            foreach (var vm in remoteCandidates)
+            {
+                if (ct.IsCancellationRequested) break;
+                try
+                {
+                    var jpeg = await _thumbnailService
+                        .GetThumbnailJpegAsync(vm.Entry, _transferService, 140, ct)
+                        .ConfigureAwait(false);
+                    if (jpeg is { Length: > 0 } && !ct.IsCancellationRequested)
+                    {
+                        if (ui is not null) _ = ui.BeginInvoke(() => vm.SetThumbnailBytes(jpeg));
+                        else vm.SetThumbnailBytes(jpeg);
+                    }
+                }
+                catch
+                {
+                    // Skip unrenderable thumbnails gracefully
+                }
+            }
+        }, ct);
     }
 
     private void RebuildCategoryChips(IEnumerable<BrowserEntry>? searchBase = null)
@@ -945,7 +1263,19 @@ public sealed class MainViewModel : ObservableObject
 {
     private readonly DeviceManager _deviceManager = new();
     private readonly UnifiedTransferService _transferService;
+    private readonly ChecksumService _checksumService = new();
+    private readonly ThumbnailService _thumbnailService = new();
+    private readonly DeepSearchService _deepSearchService = new();
+    private readonly FolderSyncService _folderSyncService;
     private CancellationTokenSource? _toastCts;
+
+    public WiFiLANServer WifiServer => _deviceManager.WifiServer;
+    public WiFiLANClient WifiClient => _deviceManager.WifiClient;
+    public WiFiDiscoveryService WifiDiscovery => _deviceManager.WifiDiscovery;
+    public ChecksumService ChecksumService => _checksumService;
+    public ThumbnailService ThumbnailService => _thumbnailService;
+    public DeepSearchService DeepSearchService => _deepSearchService;
+    public FolderSyncService FolderSyncService => _folderSyncService;
 
     public PaneViewModel LeftPane { get; }
     public PaneViewModel RightPane { get; }
@@ -1206,6 +1536,61 @@ public sealed class MainViewModel : ObservableObject
     private ImageSource? _cachedBitmap;
 
     public event Action<PaneViewModel, BrowserEntry, bool>? OpenQuickReviewRequested;
+    public event Action? OpenWiFiPairingRequested;
+    public event Action? OpenFolderSyncRequested;
+
+    private bool _verifySha256 = true;
+    public bool VerifySha256
+    {
+        get => _verifySha256;
+        set
+        {
+            if (SetProperty(ref _verifySha256, value))
+            {
+                OnPropertyChanged(nameof(VerifySha256StatusText));
+            }
+        }
+    }
+
+    public string VerifySha256StatusText => VerifySha256 ? "SHA-256 On" : "SHA-256 Off";
+    public bool WifiSharingActive => _deviceManager.WifiServer.IsRunning;
+    public string? WifiShareFolderPath => _deviceManager.WifiServer.SharedRootPath;
+
+    private string? _inspectorSha256;
+    public string? InspectorSha256
+    {
+        get => _inspectorSha256;
+        private set
+        {
+            if (SetProperty(ref _inspectorSha256, value))
+            {
+                OnPropertyChanged(nameof(HasInspectorSha256));
+            }
+        }
+    }
+
+    private bool _isComputingInspectorSha256;
+    public bool IsComputingInspectorSha256
+    {
+        get => _isComputingInspectorSha256;
+        private set => SetProperty(ref _isComputingInspectorSha256, value);
+    }
+
+    private string? _inspectorSha256Error;
+    public string? InspectorSha256Error
+    {
+        get => _inspectorSha256Error;
+        private set
+        {
+            if (SetProperty(ref _inspectorSha256Error, value))
+            {
+                OnPropertyChanged(nameof(HasInspectorSha256Error));
+            }
+        }
+    }
+
+    public bool HasInspectorSha256 => !string.IsNullOrEmpty(InspectorSha256);
+    public bool HasInspectorSha256Error => !string.IsNullOrEmpty(InspectorSha256Error);
 
     public string ConnectedSummary => ConnectedDeviceCount switch
     {
@@ -1242,13 +1627,23 @@ public sealed class MainViewModel : ObservableObject
     public ICommand InspectorOpenExternalCommand { get; }
     public ICommand FetchPreviewNowCommand { get; }
     public ICommand CancelPreviewLoadCommand { get; }
+    public ICommand OpenWiFiPairingCommand { get; }
+    public ICommand OpenFolderSyncCommand { get; }
+    public ICommand ToggleVerifySha256Command { get; }
+    public ICommand ComputeInspectorSha256Command { get; }
+    public ICommand CopyInspectorSha256Command { get; }
 
     public MainViewModel()
     {
-        _transferService = new UnifiedTransferService(_deviceManager.MTPService, _deviceManager.ADBService, _deviceManager.IOSService);
+        _transferService = new UnifiedTransferService(
+            _deviceManager.MTPService,
+            _deviceManager.ADBService,
+            _deviceManager.IOSService,
+            _deviceManager.WifiClient);
+        _folderSyncService = new FolderSyncService(_transferService, _checksumService);
         _previewCache = new PreviewCacheService(_transferService);
-        LeftPane = new PaneViewModel("Left Pane", isLeftPane: true, _transferService);
-        RightPane = new PaneViewModel("Right Pane", isLeftPane: false, _transferService);
+        LeftPane = new PaneViewModel("Left Pane", isLeftPane: true, _transferService, _thumbnailService, _deepSearchService);
+        RightPane = new PaneViewModel("Right Pane", isLeftPane: false, _transferService, _thumbnailService, _deepSearchService);
         _activePane = LeftPane;
         LeftPane.IsActivePane = true;
 
@@ -1285,6 +1680,19 @@ public sealed class MainViewModel : ObservableObject
         InspectorOpenExternalCommand = new AsyncRelayCommand(OpenActiveInDefaultAppAsync, () => HasSingleInspectorFile);
         FetchPreviewNowCommand = new RelayCommand(() => FetchActiveInspectorPreview(forceDownload: true), () => HasSingleInspectorFile && !PreviewIsLoading);
         CancelPreviewLoadCommand = new RelayCommand(CancelActivePreviewLoad, () => PreviewIsLoading);
+        OpenWiFiPairingCommand = new RelayCommand(() => OpenWiFiPairingRequested?.Invoke());
+        OpenFolderSyncCommand = new RelayCommand(() => OpenFolderSyncRequested?.Invoke());
+        ToggleVerifySha256Command = new RelayCommand(() => VerifySha256 = !VerifySha256);
+        ComputeInspectorSha256Command = new AsyncRelayCommand(ComputeInspectorSha256Async, () => HasSingleInspectorFile && !IsComputingInspectorSha256);
+        CopyInspectorSha256Command = new RelayCommand(() =>
+        {
+            if (!string.IsNullOrEmpty(InspectorSha256))
+            {
+                Clipboard.SetText(InspectorSha256);
+                ShowToast("SHA-256 Copied", InspectorSha256[..Math.Min(16, InspectorSha256.Length)] + "...");
+            }
+        });
+        _deviceManager.WifiServer.StateChanged += () => OnPropertyChanged(nameof(WifiSharingActive));
     }
 
     public void SetActivePane(PaneViewModel pane)
@@ -1346,6 +1754,9 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanInspectorCopy));
         OnPropertyChanged(nameof(CanInspectorMove));
         OnPropertyChanged(nameof(CanInspectorModify));
+        InspectorSha256 = null;
+        InspectorSha256Error = null;
+        IsComputingInspectorSha256 = false;
         SyncInspectorPreview();
     }
 
@@ -1361,6 +1772,7 @@ public sealed class MainViewModel : ObservableObject
                 EndpointPlatform.AndroidMTP or EndpointPlatform.AndroidADB => ("\uE8EA", "#10B981"),
                 EndpointPlatform.IOSMedia => ("\uE8EA", "#8B5CF6"),
                 EndpointPlatform.IOSApp => ("\uE74C", "#A855F7"),
+                EndpointPlatform.WiFiLAN => ("\uE701", "#A855F7"),
                 _ => ("\uE8B7", "#60A5FA")
             };
 
@@ -1377,7 +1789,169 @@ public sealed class MainViewModel : ObservableObject
 
     public async Task InitializeAsync()
     {
+        _deviceManager.StartWifiServices();
         await RescanAsync();
+    }
+
+    public async Task ComputeInspectorSha256Async()
+    {
+        if (ActivePane.SelectedEntries.Count != 1 || ActivePane.SelectedEntries[0].IsDirectory) return;
+        var entry = ActivePane.SelectedEntries[0];
+        IsComputingInspectorSha256 = true;
+        InspectorSha256Error = null;
+        InspectorSha256 = null;
+        RelayCommand.RaiseCanExecuteChanged();
+        try
+        {
+            InspectorSha256 = await _checksumService.ComputeSha256Async(_transferService, entry.Location);
+        }
+        catch (Exception ex)
+        {
+            InspectorSha256Error = ex.Message;
+        }
+        finally
+        {
+            IsComputingInspectorSha256 = false;
+            RelayCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    public void StartWiFiSharing(string folderPath, int preferredPort = 47592)
+    {
+        _deviceManager.WifiServer.Start(folderPath, preferredPort);
+        _deviceManager.StartWifiServices();
+        OnPropertyChanged(nameof(WifiSharingActive));
+        OnPropertyChanged(nameof(WifiShareFolderPath));
+        ShowToast("Wi-Fi Sharing Active", $"Port {_deviceManager.WifiServer.Port} • PIN {_deviceManager.WifiServer.AuthToken}", "\uE701", "#A855F7");
+    }
+
+    public void StopWiFiSharing()
+    {
+        _deviceManager.WifiServer.Stop();
+        _deviceManager.StartWifiServices();
+        OnPropertyChanged(nameof(WifiSharingActive));
+        ShowToast("Wi-Fi Sharing Stopped", "", "\uE701", "#6B7280");
+    }
+
+    public string RotateWiFiToken()
+    {
+        var token = _deviceManager.WifiServer.RegenerateToken();
+        ShowToast("PIN Rotated", $"New PIN: {token}", "\uE72E", "#F59E0B");
+        return token;
+    }
+
+    public async Task<PairedLANPeer> ConnectWiFiPeerAsync(string rawUrlOrAddress, string? manualToken = null)
+    {
+        if (!LANPairingHelper.TryParsePairingInput(rawUrlOrAddress, manualToken, out var baseUrl, out var token))
+        {
+            throw new ArgumentException("Enter a valid URL (e.g. http://192.168.1.42:47592) or pairing link.");
+        }
+
+        var info = await _deviceManager.WifiClient.FetchInfoAsync(baseUrl, token);
+        var paired = new PairedLANPeer(info.PeerId, info.Name, baseUrl, token, info.Platform, DateTime.UtcNow);
+        _deviceManager.WifiDiscovery.SavePairedPeer(paired);
+        await RescanAsync();
+
+        var createdEndpoint = RightPane.Endpoints.FirstOrDefault(e => e.Id == $"wifi::{paired.Id}");
+        if (createdEndpoint is not null)
+        {
+            await AssignEndpointToPaneAsync(createdEndpoint, RightPane);
+        }
+
+        ShowToast("Wi-Fi Peer Connected", $"{paired.Name} ({paired.BaseUrl})", "\uE701", "#A855F7");
+        return paired;
+    }
+
+    public async Task RemovePairedWiFiPeerAsync(string peerId)
+    {
+        _deviceManager.WifiDiscovery.RemovePairedPeer(peerId);
+        await RescanAsync();
+    }
+
+    public async Task ConnectSavedPeerToActivePaneAsync(PairedLANPeer peer)
+    {
+        await RescanAsync();
+        var endpoint = ActivePane.Endpoints.FirstOrDefault(e => e.Id == $"wifi::{peer.Id}");
+        if (endpoint is not null)
+        {
+            await AssignEndpointToPaneAsync(endpoint, ActivePane);
+        }
+    }
+
+    public async Task EnqueueFolderSyncAsync(
+        SyncPlan plan,
+        PaneViewModel leftPane,
+        PaneViewModel rightPane,
+        bool verifySha256)
+    {
+        if (leftPane.SelectedEndpoint is not { } leftEp || rightPane.SelectedEndpoint is not { } rightEp)
+        {
+            return;
+        }
+
+        var job = new TransferJobViewModel(
+            $"Sync ({plan.Mode})",
+            $"{leftEp.Name} ⇄ {rightEp.Name}")
+        {
+            IsSyncMode = true,
+            VerifySha256 = verifySha256,
+            State = TransferState.Preparing
+        };
+
+        Jobs.Insert(0, job);
+        IsTransfersExpanded = true;
+        RelayCommand.RaiseCanExecuteChanged();
+
+        var uiDispatcher = Application.Current?.Dispatcher;
+        try
+        {
+            var report = await _folderSyncService.ExecuteSyncAsync(
+                plan,
+                leftEp,
+                rightEp,
+                job.Control,
+                verifySha256,
+                snap =>
+                {
+                    if (uiDispatcher is not null)
+                    {
+                        _ = uiDispatcher.BeginInvoke(() => job.UpdateProgress(snap));
+                    }
+                    else
+                    {
+                        job.UpdateProgress(snap);
+                    }
+                });
+
+            job.ProgressPercent = 100;
+            job.FilesVerified = report.VerifiedCount;
+            job.State = TransferState.Completed;
+            job.CurrentFileName = $"Copied {report.CopiedCount}, deleted {report.DeletedCount}, skipped {report.SkippedCount}";
+
+            ShowToast(
+                "Folder Sync Complete",
+                $"{report.CopiedCount} copied • {report.SkippedCount} skipped identical",
+                "\uE895",
+                "#10B981");
+        }
+        catch (OperationCanceledException)
+        {
+            job.State = TransferState.Cancelled;
+            job.CurrentFileName = "Sync cancelled";
+        }
+        catch (Exception ex)
+        {
+            job.State = TransferState.Failed;
+            job.ErrorMessage = ex.Message;
+            ShowToast("Sync Failed", ex.Message, "\uEA39", "#EF4444");
+        }
+        finally
+        {
+            RelayCommand.RaiseCanExecuteChanged();
+            await leftPane.RefreshAsync();
+            await rightPane.RefreshAsync();
+            RefreshInspectorProperties();
+        }
     }
 
     public async Task AssignEndpointToPaneAsync(StorageEndpoint endpoint, PaneViewModel pane)
@@ -1981,7 +2555,10 @@ public sealed class MainViewModel : ObservableObject
         var summaryName = entries.Count == 1 ? entries[0].Name : $"{entries.Count} items";
         var job = new TransferJobViewModel(
             $"{verb}: {summaryName}",
-            $"{sourceEndpoint.Name}  ->  {destinationEndpoint.Name}");
+            $"{sourceEndpoint.Name}  ->  {destinationEndpoint.Name}")
+        {
+            VerifySha256 = VerifySha256
+        };
 
         Jobs.Insert(0, job);
         IsTransfersExpanded = true;
@@ -2035,7 +2612,8 @@ public sealed class MainViewModel : ObservableObject
                         return await tcs.Task.ConfigureAwait(false);
                     }
                     return await ConflictPromptHandler(prompt).ConfigureAwait(false);
-                });
+                },
+                verifySha256: VerifySha256);
 
             job.ProgressPercent = 100;
             job.State = skipped > 0 ? TransferState.CompletedWithSkips : TransferState.Completed;

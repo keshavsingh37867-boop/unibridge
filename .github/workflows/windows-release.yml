@@ -87,7 +87,7 @@ jobs:
           else
             LATEST_TAG="$(gh release list --limit 1 --json tagName -q '.[0].tagName')"
             if [[ -z "${LATEST_TAG}" ]]; then
-              gh release create "v2.1.0" "UniBridge-Windows-x64.zip" --title "UniBridge v2.1.0" --generate-notes
+              gh release create "v3.0.0" "UniBridge-Windows-x64.zip" --title "UniBridge v3.0.0" --generate-notes
             else
               gh release upload "${LATEST_TAG}" "UniBridge-Windows-x64.zip" --clobber
             fi

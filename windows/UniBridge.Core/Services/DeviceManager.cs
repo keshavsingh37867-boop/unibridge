@@ -11,6 +11,23 @@ public sealed class DeviceManager
     public WindowsMTPService MTPService { get; } = new();
     public AndroidADBService ADBService { get; } = new();
     public WindowsIOSService IOSService { get; } = new();
+    public WiFiLANServer WifiServer { get; } = new();
+    public WiFiLANClient WifiClient { get; } = new();
+    public WiFiDiscoveryService WifiDiscovery { get; } = new();
+
+    public void StartWifiServices()
+    {
+        WifiDiscovery.Start(
+            WifiServer.PeerId,
+            WifiServer.PeerName,
+            WifiServer.IsRunning ? WifiServer.Port : null);
+    }
+
+    public void StopWifiServices()
+    {
+        WifiServer.Stop();
+        WifiDiscovery.Stop();
+    }
 
     public async Task<List<StorageEndpoint>> DiscoverAllEndpointsAsync(CancellationToken ct = default)
     {
@@ -33,11 +50,26 @@ public sealed class DeviceManager
             ? wpd.Where(e => e.Platform != EndpointPlatform.IOSMedia).ToList()
             : wpd;
 
+        var pairedWifiEndpoints = WifiDiscovery.PairedPeers.Select(peer => new StorageEndpoint
+        {
+            Id = $"wifi::{peer.Id}",
+            Platform = EndpointPlatform.WiFiLAN,
+            Name = peer.Name,
+            Subtitle = $"{peer.Platform} • {peer.BaseUrl}",
+            DetailBadge = "Wi-Fi",
+            IsReadOnly = false,
+            RootLocation = RemoteLocation.WiFi(peer.Id, peer.BaseUrl, peer.Token, "/"),
+            WifiPeerId = peer.Id,
+            WifiBaseUrl = peer.BaseUrl,
+            WifiToken = peer.Token
+        });
+
         var combined = new List<StorageEndpoint> { pc };
         combined.AddRange(pendrives);
         combined.AddRange(filteredWpd);
         combined.AddRange(adb);
         combined.AddRange(iosFull);
+        combined.AddRange(pairedWifiEndpoints);
         return combined;
     }
 }

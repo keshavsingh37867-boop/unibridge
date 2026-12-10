@@ -1,20 +1,23 @@
 import Foundation
 
-/// Executes file and folder transfers across any combination of Mac, Pendrives, Android (MTP/ADB), and iOS (Media/Apps).
+/// Executes file and folder transfers across any combination of Mac, Pendrives, Android (MTP/ADB), iOS (Media/Apps), and Wi-Fi/LAN peers.
 public final class UnifiedTransferService: Sendable {
     private let localEngine = TransferEngine()
-    private let mtpService: AndroidMTPService
-    private let adbService: AndroidADBService
-    private let iosService: IOSDeviceService
+    public let mtpService: AndroidMTPService
+    public let adbService: AndroidADBService
+    public let iosService: IOSDeviceService
+    public let wifiClient: WiFiLANClient
 
     public init(
         mtpService: AndroidMTPService,
         adbService: AndroidADBService,
-        iosService: IOSDeviceService
+        iosService: IOSDeviceService,
+        wifiClient: WiFiLANClient = .shared
     ) {
         self.mtpService = mtpService
         self.adbService = adbService
         self.iosService = iosService
+        self.wifiClient = wifiClient
     }
 
     public func listEntries(
@@ -63,6 +66,17 @@ public final class UnifiedTransferService: Sendable {
                 sortBy: sortBy,
                 ascending: ascending
             )
+
+        case .wifi(let peerID, let baseURL, let token, let path):
+            return try await wifiClient.listDirectory(
+                peerID: peerID,
+                baseURL: baseURL,
+                token: token,
+                path: path,
+                showHidden: showHidden,
+                sortBy: sortBy,
+                ascending: ascending
+            )
         }
     }
 
@@ -89,6 +103,9 @@ public final class UnifiedTransferService: Sendable {
         case .ios(let udid, let bundleID, let path):
             let child = path == "/" ? "/\(name)" : "\(path)/\(name)"
             try await iosService.createDirectory(udid: udid, appBundleID: bundleID, remotePath: child)
+        case .wifi(_, let baseURL, let token, let path):
+            let child = path == "/" ? "/\(name)" : "\(path)/\(name)"
+            try await wifiClient.createDirectory(baseURL: baseURL, token: token, remotePath: child)
         }
     }
 
@@ -113,6 +130,10 @@ public final class UnifiedTransferService: Sendable {
             let fromPath = entry.remotePath ?? (dirPath == "/" ? "/\(entry.name)" : "\(dirPath)/\(entry.name)")
             let toPath = dirPath == "/" ? "/\(newName)" : "\(dirPath)/\(newName)"
             try await iosService.rename(udid: udid, appBundleID: bundleID, fromPath: fromPath, toPath: toPath)
+        case .wifi(_, let baseURL, let token, let dirPath):
+            let fromPath = entry.remotePath ?? (dirPath == "/" ? "/\(entry.name)" : "\(dirPath)/\(entry.name)")
+            let toPath = dirPath == "/" ? "/\(newName)" : "\(dirPath)/\(newName)"
+            try await wifiClient.rename(baseURL: baseURL, token: token, fromPath: fromPath, toPath: toPath)
         }
     }
 
@@ -131,6 +152,9 @@ public final class UnifiedTransferService: Sendable {
             case .ios(let udid, let bundleID, let dirPath):
                 let target = entry.remotePath ?? (dirPath == "/" ? "/\(entry.name)" : "\(dirPath)/\(entry.name)")
                 try await iosService.delete(udid: udid, appBundleID: bundleID, remotePath: target)
+            case .wifi(_, let baseURL, let token, let dirPath):
+                let target = entry.remotePath ?? (dirPath == "/" ? "/\(entry.name)" : "\(dirPath)/\(entry.name)")
+                try await wifiClient.delete(baseURL: baseURL, token: token, remotePath: target)
             }
         }
     }
@@ -143,6 +167,7 @@ public final class UnifiedTransferService: Sendable {
         destinationDirectory: RemoteLocation,
         mode: TransferMode,
         conflictPolicy: ConflictPolicy,
+        verifySHA256: Bool = false,
         control: TransferControl,
         onProgress: @escaping @Sendable (TransferProgressSnapshot) async -> Void,
         onConflict: @escaping @Sendable (ConflictPrompt) async -> (ConflictResolution, applyToAll: Bool)
@@ -168,6 +193,7 @@ public final class UnifiedTransferService: Sendable {
                 mode: mode,
                 conflictPolicy: conflictPolicy,
                 destinationFileSystemHint: destinationEndpoint.driveInfo?.fileSystemName,
+                verifySHA256: verifySHA256,
                 control: control,
                 onProgress: onProgress,
                 onConflict: onConflict
@@ -280,16 +306,20 @@ public final class UnifiedTransferService: Sendable {
                 }
             }
 
-            try await transferSingleFile(
+            let verifiedDigest = try await transferSingleFile(
                 file: file,
                 targetName: targetName,
                 destFolder: destFolder,
                 stagingRoot: stagingRoot,
+                verifySHA256: verifySHA256,
                 control: control,
                 onFileProgress: reportFileBytes
             )
 
             tracker.recordFileCompleted(bytes: file.size)
+            if let verifiedDigest {
+                tracker.recordFileVerified(sha256: verifiedDigest)
+            }
             successfullyTransferredSources.append(file)
 
             await onProgress(tracker.snapshot(currentFileName: file.name))
@@ -305,6 +335,14 @@ public final class UnifiedTransferService: Sendable {
         }
 
         return tracker.finalCounts()
+    }
+
+    public func ensureSubdirectory(
+        relativeComponents: [String],
+        under root: RemoteLocation
+    ) async throws -> RemoteLocation {
+        var cache: [String: RemoteLocation] = ["": root]
+        return try await ensureDirectory(relativeComponents: relativeComponents, under: root, cache: &cache)
     }
 
     // MARK: - Helpers
@@ -323,6 +361,7 @@ public final class UnifiedTransferService: Sendable {
         let mtpSource: (bus: UInt32, dev: UInt8, objectID: UInt32)?
         let adbSource: (serial: String, path: String)?
         let iosSource: (udid: String, bundleID: String?, path: String)?
+        let wifiSource: (peerID: String, baseURL: String, token: String, path: String)?
 
         var parentRelativePath: String {
             parentComponents.joined(separator: "/")
@@ -341,24 +380,34 @@ public final class UnifiedTransferService: Sendable {
                 let mtpTuple: (UInt32, UInt8, UInt32)?
                 let adbTuple: (String, String)?
                 let iosTuple: (String, String?, String)?
+                let wifiTuple: (String, String, String, String)?
 
                 switch sourceParent {
                 case .mtp(let bus, let dev, _, _, _):
                     mtpTuple = entry.mtpObjectID.map { (bus, dev, $0) }
                     adbTuple = nil
                     iosTuple = nil
+                    wifiTuple = nil
                 case .adb(let serial, _):
                     mtpTuple = nil
                     adbTuple = (serial, entry.remotePath ?? entry.location.displayPath)
                     iosTuple = nil
+                    wifiTuple = nil
                 case .ios(let udid, let bundleID, _):
                     mtpTuple = nil
                     adbTuple = nil
                     iosTuple = (udid, bundleID, entry.remotePath ?? entry.location.displayPath)
+                    wifiTuple = nil
+                case .wifi(let peerID, let baseURL, let token, _):
+                    mtpTuple = nil
+                    adbTuple = nil
+                    iosTuple = nil
+                    wifiTuple = (peerID, baseURL, token, entry.remotePath ?? entry.location.displayPath)
                 case .local:
                     mtpTuple = nil
                     adbTuple = nil
                     iosTuple = nil
+                    wifiTuple = nil
                 }
 
                 // Wait: for local packages (e.g. .app), copy recursively if local, otherwise treat regular files.
@@ -378,7 +427,8 @@ public final class UnifiedTransferService: Sendable {
                         localURL: entry.localURL,
                         mtpSource: mtpTuple,
                         adbSource: adbTuple,
-                        iosSource: iosTuple
+                        iosSource: iosTuple,
+                        wifiSource: wifiTuple
                     )
                 )
                 return
@@ -421,7 +471,8 @@ public final class UnifiedTransferService: Sendable {
                             localURL: item.url,
                             mtpSource: nil,
                             adbSource: nil,
-                            iosSource: nil
+                            iosSource: nil,
+                            wifiSource: nil
                         )
                     )
                 }
@@ -512,6 +563,22 @@ public final class UnifiedTransferService: Sendable {
                 try await iosService.createDirectory(udid: udid, appBundleID: bundleID, remotePath: childPath)
             }
             resolved = .ios(udid: udid, appBundleID: bundleID, path: childPath)
+
+        case .wifi(let peerID, let baseURL, let token, let parentPath):
+            let childPath = parentPath == "/" ? "/\(folderName)" : "\(parentPath)/\(folderName)"
+            let existing = try await wifiClient.listDirectory(
+                peerID: peerID,
+                baseURL: baseURL,
+                token: token,
+                path: parentPath,
+                showHidden: true,
+                sortBy: .name,
+                ascending: true
+            )
+            if !existing.contains(where: { $0.name == folderName }) {
+                try await wifiClient.createDirectory(baseURL: baseURL, token: token, remotePath: childPath)
+            }
+            resolved = .wifi(peerID: peerID, baseURL: baseURL, token: token, path: childPath)
         }
 
         cache[key] = resolved
@@ -560,9 +627,10 @@ public final class UnifiedTransferService: Sendable {
         targetName: String,
         destFolder: RemoteLocation,
         stagingRoot: URL,
+        verifySHA256: Bool,
         control: TransferControl,
         onFileProgress: @escaping @Sendable (Int64) -> Void
-    ) async throws {
+    ) async throws -> String? {
         // 1. Obtain a local source URL (either direct local file or downloaded into stagingRoot).
         let localSourceURL: URL
         var tempDownloadURL: URL?
@@ -575,15 +643,40 @@ public final class UnifiedTransferService: Sendable {
             let partURL = destDirURL.appendingPathComponent(".unibridge.\(UUID().uuidString).part")
             do {
                 try await downloadRemoteFile(file: file, toLocalURL: partURL, control: control, onFileProgress: onFileProgress)
+                var verifiedHash: String?
+                if verifySHA256 {
+                    let localSHA = try await ChecksumService.sha256Hex(ofLocalURL: partURL, control: control)
+                    if let wifi = file.wifiSource {
+                        let remoteSHA = try await wifiClient.fetchRemoteSHA256(
+                            peerID: wifi.peerID,
+                            baseURL: wifi.baseURL,
+                            token: wifi.token,
+                            remotePath: wifi.path
+                        )
+                        guard remoteSHA.caseInsensitiveCompare(localSHA) == .orderedSame else {
+                            throw TransferError.checksumMismatch(fileName: file.name, expected: remoteSHA, actual: localSHA)
+                        }
+                    } else if let adb = file.adbSource {
+                        if let remoteSHA = try? await adbService.computeRemoteSHA256(serial: adb.serial, remotePath: adb.path) {
+                            guard remoteSHA.caseInsensitiveCompare(localSHA) == .orderedSame else {
+                                throw TransferError.checksumMismatch(fileName: file.name, expected: remoteSHA, actual: localSHA)
+                            }
+                        }
+                    }
+                    verifiedHash = localSHA
+                }
+                if file.modifiedDate != .distantPast {
+                    try? FileManager.default.setAttributes([.modificationDate: file.modifiedDate], ofItemAtPath: partURL.path)
+                }
                 if FileManager.default.fileExists(atPath: finalURL.path) {
                     try FileManager.default.removeItem(at: finalURL)
                 }
                 try FileManager.default.moveItem(at: partURL, to: finalURL)
+                return verifiedHash
             } catch {
                 try? FileManager.default.removeItem(at: partURL)
                 throw error
             }
-            return
         } else {
             // Remote -> Remote: stage through temporary local file.
             let staged = stagingRoot.appendingPathComponent("\(UUID().uuidString)-\(targetName)")
@@ -602,6 +695,9 @@ public final class UnifiedTransferService: Sendable {
 
         let uploadSize = (try? FileManager.default.attributesOfItem(atPath: localSourceURL.path)[.size] as? NSNumber)?.int64Value ?? file.size
         let isStaged = tempDownloadURL != nil
+        let expectedLocalSHA = verifySHA256
+            ? try await ChecksumService.sha256Hex(ofLocalURL: localSourceURL, control: control)
+            : nil
 
         // 2. Upload localSourceURL to remote destination.
         switch destFolder {
@@ -609,7 +705,7 @@ public final class UnifiedTransferService: Sendable {
             // Already handled above
             break
         case .mtp(let bus, let dev, let storageID, let parentFolderID, _):
-            _ = try await mtpService.uploadFile(
+            let createdID = try await mtpService.uploadFile(
                 busLocation: bus,
                 devNum: dev,
                 storageID: storageID,
@@ -621,6 +717,16 @@ public final class UnifiedTransferService: Sendable {
             ) { uploaded, _ in
                 onFileProgress(isStaged ? (uploadSize / 2 + uploaded / 2) : uploaded)
             }
+            if let expectedLocalSHA, uploadSize <= 128 * 1024 * 1024 {
+                let verifyURL = stagingRoot.appendingPathComponent("verify-\(UUID().uuidString).tmp")
+                defer { try? FileManager.default.removeItem(at: verifyURL) }
+                try await mtpService.downloadFile(busLocation: bus, devNum: dev, objectID: createdID, toLocalURL: verifyURL, control: control) { _, _ in }
+                let readbackSHA = try await ChecksumService.sha256Hex(ofLocalURL: verifyURL, control: control)
+                guard readbackSHA.caseInsensitiveCompare(expectedLocalSHA) == .orderedSame else {
+                    try? await mtpService.deleteObject(busLocation: bus, devNum: dev, objectID: createdID)
+                    throw TransferError.checksumMismatch(fileName: targetName, expected: expectedLocalSHA, actual: readbackSHA)
+                }
+            }
         case .adb(let serial, let dirPath):
             let remoteTarget = dirPath == "/" ? "/\(targetName)" : "\(dirPath)/\(targetName)"
             try await adbService.pushFile(
@@ -631,6 +737,14 @@ public final class UnifiedTransferService: Sendable {
                 control: control
             ) { uploaded in
                 onFileProgress(isStaged ? (uploadSize / 2 + uploaded / 2) : uploaded)
+            }
+            if let expectedLocalSHA,
+               let remoteSHA = try? await adbService.computeRemoteSHA256(serial: serial, remotePath: remoteTarget)
+            {
+                guard remoteSHA.caseInsensitiveCompare(expectedLocalSHA) == .orderedSame else {
+                    try? await adbService.delete(serial: serial, remotePath: remoteTarget)
+                    throw TransferError.checksumMismatch(fileName: targetName, expected: expectedLocalSHA, actual: remoteSHA)
+                }
             }
         case .ios(let udid, let bundleID, let dirPath):
             let remoteTarget = dirPath == "/" ? "/\(targetName)" : "\(dirPath)/\(targetName)"
@@ -644,7 +758,37 @@ public final class UnifiedTransferService: Sendable {
             ) { uploaded, _ in
                 onFileProgress(isStaged ? (uploadSize / 2 + uploaded / 2) : uploaded)
             }
+            if let expectedLocalSHA, uploadSize <= 128 * 1024 * 1024 {
+                let verifyURL = stagingRoot.appendingPathComponent("verify-\(UUID().uuidString).tmp")
+                defer { try? FileManager.default.removeItem(at: verifyURL) }
+                try await iosService.downloadFile(udid: udid, appBundleID: bundleID, remotePath: remoteTarget, toLocalURL: verifyURL, expectedSize: uploadSize, control: control) { _, _ in }
+                let readbackSHA = try await ChecksumService.sha256Hex(ofLocalURL: verifyURL, control: control)
+                guard readbackSHA.caseInsensitiveCompare(expectedLocalSHA) == .orderedSame else {
+                    try? await iosService.delete(udid: udid, appBundleID: bundleID, remotePath: remoteTarget)
+                    throw TransferError.checksumMismatch(fileName: targetName, expected: expectedLocalSHA, actual: readbackSHA)
+                }
+            }
+        case .wifi(_, let baseURL, let token, let dirPath):
+            let remoteTarget = dirPath == "/" ? "/\(targetName)" : "\(dirPath)/\(targetName)"
+            let resp = try await wifiClient.uploadFile(
+                baseURL: baseURL,
+                token: token,
+                fromLocalURL: localSourceURL,
+                remotePath: remoteTarget,
+                fileSize: uploadSize,
+                expectedSHA256: expectedLocalSHA,
+                modifiedDate: file.modifiedDate == .distantPast ? nil : file.modifiedDate,
+                control: control
+            ) { uploaded in
+                onFileProgress(isStaged ? (uploadSize / 2 + uploaded / 2) : uploaded)
+            }
+            if let expectedLocalSHA {
+                guard resp.sha256.caseInsensitiveCompare(expectedLocalSHA) == .orderedSame else {
+                    throw TransferError.checksumMismatch(fileName: targetName, expected: expectedLocalSHA, actual: resp.sha256)
+                }
+            }
         }
+        return expectedLocalSHA
     }
 
     public func exportEntry(
@@ -698,6 +842,17 @@ public final class UnifiedTransferService: Sendable {
             ) { downloaded, _ in
                 onProgress(downloaded)
             }
+        case .wifi(_, let baseURL, let token, let path):
+            let target = entry.remotePath ?? path
+            try await wifiClient.downloadFile(
+                baseURL: baseURL,
+                token: token,
+                remotePath: target,
+                toLocalURL: localURL,
+                expectedSize: entry.size,
+                control: control,
+                onProgress: onProgress
+            )
         case .local:
             break
         }
@@ -739,6 +894,16 @@ public final class UnifiedTransferService: Sendable {
             ) { downloaded, _ in
                 onFileProgress(downloaded)
             }
+        } else if let wifi = file.wifiSource {
+            try await wifiClient.downloadFile(
+                baseURL: wifi.baseURL,
+                token: wifi.token,
+                remotePath: wifi.path,
+                toLocalURL: localURL,
+                expectedSize: file.size,
+                control: control,
+                onProgress: onFileProgress
+            )
         }
     }
 
@@ -751,6 +916,8 @@ public final class UnifiedTransferService: Sendable {
             try await adbService.delete(serial: adb.serial, remotePath: adb.path)
         } else if let ios = file.iosSource {
             try await iosService.delete(udid: ios.udid, appBundleID: ios.bundleID, remotePath: ios.path)
+        } else if let wifi = file.wifiSource {
+            try await wifiClient.delete(baseURL: wifi.baseURL, token: wifi.token, remotePath: wifi.path)
         }
     }
 
@@ -767,6 +934,8 @@ private final class UnifiedProgressTracker: @unchecked Sendable {
     private var bytesCompleted: Int64 = 0
     private var filesCompleted: Int = 0
     private var filesSkipped: Int = 0
+    private var filesVerified: Int = 0
+    private var lastVerifiedSHA256: String?
     private var emaSpeed: Double = 0
     private var lastSampleTime = Date()
     private var lastSampleBytes: Int64 = 0
@@ -794,6 +963,13 @@ private final class UnifiedProgressTracker: @unchecked Sendable {
         }
     }
 
+    func recordFileVerified(sha256: String) {
+        lock.withLock {
+            filesVerified += 1
+            lastVerifiedSHA256 = sha256
+        }
+    }
+
     func updateCurrentFileProgress(
         fileStartOffset: Int64,
         currentFileBytes: Int64,
@@ -818,9 +994,11 @@ private final class UnifiedProgressTracker: @unchecked Sendable {
                 totalFiles: totalFiles,
                 filesCompleted: filesCompleted,
                 filesSkipped: filesSkipped,
+                filesVerified: filesVerified,
                 currentFileName: currentFileName,
                 speedBytesPerSecond: emaSpeed,
-                estimatedSecondsRemaining: eta
+                estimatedSecondsRemaining: eta,
+                lastVerifiedSHA256: lastVerifiedSHA256
             )
         }
     }
@@ -835,9 +1013,11 @@ private final class UnifiedProgressTracker: @unchecked Sendable {
                 totalFiles: totalFiles,
                 filesCompleted: filesCompleted,
                 filesSkipped: filesSkipped,
+                filesVerified: filesVerified,
                 currentFileName: currentFileName,
                 speedBytesPerSecond: emaSpeed,
-                estimatedSecondsRemaining: eta
+                estimatedSecondsRemaining: eta,
+                lastVerifiedSHA256: lastVerifiedSHA256
             )
         }
     }

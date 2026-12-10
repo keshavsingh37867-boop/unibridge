@@ -1,26 +1,34 @@
-# UniBridge (macOS & Windows)
+# UniBridge v3.0 (macOS & Windows)
 
-A native dual-pane universal file bridge for transferring files between **macOS / Windows**, **USB / OTG Pendrives**, **Android (MTP & ADB)**, and **iOS (iPhone & iPad)** over USB.
+A native dual-pane universal file bridge for transferring, syncing, and verifying files across **macOS / Windows**, **Wi-Fi / LAN Peers & Mobile Web Portal**, **USB / OTG Pendrives**, **Android (MTP & ADB)**, and **iOS (iPhone & iPad)**.
 
 - **macOS App**: Native SwiftUI + `CDeviceBridge` (`Sources/`)
 - **Windows App**: Native WPF / .NET 8 (`windows/`)
 
 ## Features
 
-- **Computer Folders**: Browse Home, Desktop, Downloads, Documents, Pictures, Movies/Videos, or pin any custom folder.
+- **Wi-Fi / LAN Transfer & QR Pairing**:
+  - Built-in local HTTP/1.1 + PIN-authenticated Web Portal so iPhone, Android, or any browser can upload/download over Wi-Fi just by scanning the QR code — no extra mobile app required.
+  - Cross-OS Mac ↔ Windows peer-to-peer pairing via Bonjour / UDP LAN discovery or QR pairing link (`⌘⇧W` / `Ctrl+Shift+W`).
+- **Smart Incremental Folder Sync**:
+  - One-way Incremental, One-way Mirror (with optional extra-file delete), and Two-Way Merge (newest wins) across any two endpoints (`⌘⇧Y` / `Ctrl+Shift+Y`).
+  - Live dry-run diff preview with per-file toggles, identical-file skipping (by size + modified timestamp or SHA-256), and bandwidth savings stats.
+- **SHA-256 Integrity Verification**:
+  - End-to-end streaming SHA-256 verification across local, Wi-Fi/LAN, ADB, MTP, and iOS transfers (`⌘⇧V` / `Ctrl+Shift+V`), plus on-demand Inspector SHA-256 calculation & copy.
+- **Live Remote Thumbnails**:
+  - Downsampled JPEG thumbnail caching across local storage, Wi-Fi/LAN peers (`/api/v1/thumbnail`), Android MTP (`libmtp`), Android ADB, and iOS.
+- **Deep Recursive Search**:
+  - Streamed recursive subfolder search across connected devices with relative subfolder subtitles and one-click **Reveal in Containing Folder**.
 - **USB & OTG Pendrives / SD Cards**:
   - **macOS**: Auto-detected via `DiskArbitration` with Safe Eject (`⌘E`), NTFS read-only detection, and FAT32 4 GB file-size guards.
   - **Windows**: Auto-detected via `DriveInfo` + WMI USB disk queries and `WM_DEVICECHANGE` hot-plug notifications, with Win32 `DeviceIoControl` Safe Eject and FAT32 4 GB file-size guards.
-- **Android**:
-  - **File Transfer (MTP)** via `libmtp` (macOS) / Windows Portable Devices `MediaDevices` (Windows) — works without Developer Mode; unlock your phone and choose **File Transfer**.
-  - **USB Debugging (ADB)** via bundled `adb` — fast transfers for folders and large files when USB Debugging is enabled.
+- **Android (MTP & ADB)**:
+  - **File Transfer (MTP)** via `libmtp` (macOS) / Windows Portable Devices `MediaDevices` (Windows) — works without Developer Mode.
+  - **USB Debugging (ADB)** via bundled `adb` — fast transfers, remote `sha256sum`, and recursive `find` deep search.
 - **iOS (iPhone & iPad)**:
-  - **Media & Photos (`AFC`)** via bundled `libimobiledevice` — access `DCIM` photos/videos, `Downloads`, `Books`, etc. after tapping **Trust This Computer** (with Windows WPD `DCIM` fallback when needed).
-  - **App Documents (`House Arrest`)** — transfer files directly into and out of iOS apps that support USB File Sharing (e.g., VLC, Documents, Pages, Keynote, GarageBand).
+  - **Media & Photos (`AFC`)** and **App Documents (`House Arrest`)** via bundled `libimobiledevice` (with Windows WPD `DCIM` fallback when needed).
 - **Dual-Pane Transfers**:
-  - Copy or Move between **any** pair of connected endpoints (`PC/Mac ↔ Pendrive`, `PC/Mac ↔ Android`, `PC/Mac ↔ iOS`, `Pendrive ↔ Android`, `Pendrive ↔ iOS`, `Android ↔ iOS`, or local folders).
-  - Drag & drop across panes or directly from Finder (macOS) / File Explorer (Windows).
-  - Real-time progress, speed (`MB/s`), ETA, pause/resume, cancel cleanup, and file conflict resolution (`Replace`, `Keep Both`, `Skip`).
+  - Copy, Move, or Sync between any pair of connected endpoints with drag & drop, real-time progress, speed (`MB/s`), ETA, pause/resume, cancel cleanup, and conflict resolution (`Replace`, `Keep Both`, `Skip`).
 
 ## Download Prebuilt Apps
 

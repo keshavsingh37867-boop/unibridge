@@ -7,7 +7,8 @@ public enum EndpointPlatform
     AndroidMTP,
     AndroidADB,
     IOSMedia,
-    IOSApp
+    IOSApp,
+    WiFiLAN
 }
 
 public enum SortField
@@ -21,7 +22,8 @@ public enum SortField
 public enum TransferMode
 {
     Copy,
-    Move
+    Move,
+    Sync
 }
 
 public enum ConflictPolicy
@@ -75,11 +77,25 @@ public sealed record RemoteLocation
     public required string DeviceId { get; init; }
     public required string Path { get; init; }
     public string? AppBundleId { get; init; }
+    public string? BaseUrl { get; init; }
+    public string? Token { get; init; }
 
     public bool IsLocal => Platform is EndpointPlatform.WindowsPC or EndpointPlatform.Pendrive;
 
     public static RemoteLocation Local(EndpointPlatform platform, string fullPath) =>
         new() { Platform = platform, DeviceId = "local", Path = fullPath };
+
+    public static RemoteLocation WiFi(string peerId, string baseUrl, string token, string path = "/") =>
+        new()
+        {
+            Platform = EndpointPlatform.WiFiLAN,
+            DeviceId = peerId,
+            Path = string.IsNullOrEmpty(path) ? "/" : path,
+            BaseUrl = baseUrl,
+            Token = token
+        };
+
+    public RemoteLocation WithPath(string newPath) => this with { Path = newPath };
 }
 
 public sealed record StorageEndpoint
@@ -96,6 +112,9 @@ public sealed record StorageEndpoint
     public string? StatusMessage { get; init; }
     public required RemoteLocation RootLocation { get; init; }
     public DriveInfoModel? Drive { get; init; }
+    public string? WifiPeerId { get; init; }
+    public string? WifiBaseUrl { get; init; }
+    public string? WifiToken { get; init; }
 
     public long UsedBytes => Math.Max(0, TotalBytes - AvailableBytes);
     public double UsageFraction => TotalBytes > 0 ? Math.Clamp((double)UsedBytes / TotalBytes, 0.0, 1.0) : 0.0;
@@ -158,6 +177,7 @@ public sealed record BrowserEntry
     public required DateTime ModifiedDate { get; init; }
     public bool IsHidden { get; init; }
     public required RemoteLocation Location { get; init; }
+    public string? RelativeSearchPath { get; init; }
 
     public string FileExtension => Path.GetExtension(Name).TrimStart('.').ToLowerInvariant();
 
@@ -189,6 +209,8 @@ public sealed record TransferProgressSnapshot
     public required string CurrentFileName { get; init; }
     public required double SpeedBytesPerSecond { get; init; }
     public double? EstimatedSecondsRemaining { get; init; }
+    public int FilesVerified { get; init; }
+    public string? LastVerifiedSha256 { get; init; }
 }
 
 public static class FormattingHelpers
@@ -229,6 +251,18 @@ public static class FormattingHelpers
         var s = total % 60;
         return h > 0 ? $"{h}:{m:D2}:{s:D2}" : $"{m}:{s:D2}";
     }
+
+    public static string PlatformBadge(EndpointPlatform platform) => platform switch
+    {
+        EndpointPlatform.WindowsPC => "PC",
+        EndpointPlatform.Pendrive => "USB",
+        EndpointPlatform.AndroidMTP => "MTP",
+        EndpointPlatform.AndroidADB => "ADB",
+        EndpointPlatform.IOSMedia => "iPhone",
+        EndpointPlatform.IOSApp => "iOS App",
+        EndpointPlatform.WiFiLAN => "Wi-Fi",
+        _ => "Device"
+    };
 
     public static List<BrowserEntry> SortEntries(IEnumerable<BrowserEntry> items, SortField field, bool ascending)
     {

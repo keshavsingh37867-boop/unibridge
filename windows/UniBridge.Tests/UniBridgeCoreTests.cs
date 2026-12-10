@@ -445,4 +445,235 @@ public sealed class UniBridgeCoreTests : IDisposable
         cache.ClearCache();
         Assert.False(Directory.Exists(cacheDir));
     }
+
+    [Fact]
+    public async Task Sha256Verification_ComputesHashAndDetectsCorruption()
+    {
+        var fileA = Path.Combine(_srcDir, "payload.bin");
+        var payload = new byte[512 * 1024 + 73];
+        Random.Shared.NextBytes(payload);
+        await File.WriteAllBytesAsync(fileA, payload);
+
+        var hash = await ChecksumService.Sha256HexAsync(fileA);
+        Assert.Equal(64, hash.Length);
+        Assert.True(await ChecksumService.VerifyLocalFileAsync(fileA, hash));
+        Assert.False(await ChecksumService.VerifyLocalFileAsync(fileA, new string('0', 64)));
+
+        var engine = new LocalTransferEngine(chunkSize: 64 * 1024, progressIntervalMs: 0);
+        TransferProgressSnapshot? lastSnap = null;
+        var (completed, skipped) = await engine.ExecuteAsync(
+            [fileA],
+            _dstDir,
+            TransferMode.Copy,
+            ConflictPolicy.ReplaceExisting,
+            destinationFileSystemHint: null,
+            new TransferControl(),
+            snap => { lastSnap = snap; return Task.CompletedTask; },
+            _ => Task.FromResult(new ConflictDecision(ConflictResolution.Replace, false)),
+            verifySha256: true);
+
+        Assert.Equal(1, completed);
+        Assert.Equal(0, skipped);
+        Assert.NotNull(lastSnap);
+        Assert.Equal(1, lastSnap!.FilesVerified);
+        Assert.Equal(hash, lastSnap.LastVerifiedSha256);
+    }
+
+    [Fact]
+    public void QRCodeAndPairingHelper_EncodesPngAndParsesPairingLinks()
+    {
+        var link = LANPairingHelper.BuildPairingUrl("http://192.168.1.42:47592/", "739104");
+        Assert.Equal("http://192.168.1.42:47592/?token=739104", link);
+
+        Assert.True(LANPairingHelper.TryParsePairingInput(link, null, out var parsedUrl, out var parsedToken));
+        Assert.Equal("http://192.168.1.42:47592", parsedUrl);
+        Assert.Equal("739104", parsedToken);
+
+        Assert.True(LANPairingHelper.TryParsePairingInput("unibridge://pair?host=10.0.0.5&port=47592&token=998877", null, out parsedUrl, out parsedToken));
+        Assert.Equal("http://10.0.0.5:47592", parsedUrl);
+        Assert.Equal("998877", parsedToken);
+
+        var pngBytes = QRCodeHelper.TryGeneratePngBytes(link, pixelsPerModule: 6);
+        Assert.NotNull(pngBytes);
+        Assert.True(pngBytes!.Length > 100);
+        // PNG header: 89 50 4E 47 0D 0A 1A 0A
+        Assert.Equal((byte)0x89, pngBytes[0]);
+        Assert.Equal((byte)'P', pngBytes[1]);
+        Assert.Equal((byte)'N', pngBytes[2]);
+        Assert.Equal((byte)'G', pngBytes[3]);
+    }
+
+    [Fact]
+    public async Task WiFiLANServerAndClient_AuthTransferThumbDeepSearchAndSecurity()
+    {
+        var shareDir = Path.Combine(_rootDir, "wifi-share");
+        var subDir = Path.Combine(shareDir, "Album", "Nested");
+        Directory.CreateDirectory(subDir);
+
+        var notePath = Path.Combine(subDir, "trip-notes.txt");
+        await File.WriteAllTextAsync(notePath, "UniBridge v3.0 Wi-Fi/LAN test note", Encoding.UTF8);
+
+        var imgPath = Path.Combine(shareDir, "preview.png");
+        using (var bmp = new System.Drawing.Bitmap(120, 80))
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(System.Drawing.Color.CornflowerBlue);
+            bmp.Save(imgPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        using var server = new WiFiLANServer();
+        server.Start(shareDir, preferredPort: 0, customToken: "445566");
+        Assert.True(server.IsRunning);
+        Assert.True(server.Port > 0);
+
+        Assert.Throws<UnauthorizedAccessException>(() => server.ResolveSafePath("../outside.txt"));
+
+        var baseUrl = $"http://127.0.0.1:{server.Port}";
+        using var client = new WiFiLANClient();
+
+        // Wrong token must fail
+        await Assert.ThrowsAsync<IOException>(() => client.FetchInfoAsync(baseUrl, "000000"));
+
+        var info = await client.FetchInfoAsync(baseUrl, "445566");
+        Assert.Equal(server.PeerId, info.PeerId);
+
+        var rootEntries = await client.ListDirectoryAsync(baseUrl, "445566", server.PeerId, "/", false, SortField.Name, true);
+        Assert.Contains(rootEntries, e => e.Name == "Album" && e.IsDirectory);
+        Assert.Contains(rootEntries, e => e.Name == "preview.png" && !e.IsDirectory);
+
+        // Live remote thumbnail over HTTP
+        var thumbJpeg = await client.FetchThumbnailAsync(baseUrl, "445566", "/preview.png", 96);
+        Assert.NotNull(thumbJpeg);
+        Assert.True(thumbJpeg!.Length > 100);
+        Assert.Equal((byte)0xFF, thumbJpeg[0]);
+        Assert.Equal((byte)0xD8, thumbJpeg[1]);
+
+        // Deep search over HTTP
+        var deepMatches = await client.DeepSearchAsync(baseUrl, "445566", server.PeerId, "/", "trip", false);
+        Assert.Single(deepMatches);
+        Assert.Equal("trip-notes.txt", deepMatches[0].Name);
+        Assert.Equal("Album/Nested", deepMatches[0].RelativeSearchPath);
+
+        // Upload with SHA-256 verification + reject bad checksum
+        var uploadSrc = Path.Combine(_srcDir, "upload.dat");
+        var uploadData = Encoding.UTF8.GetBytes("SHA-256 Verified Upload Payload over Wi-Fi");
+        await File.WriteAllBytesAsync(uploadSrc, uploadData);
+        var uploadSha = await ChecksumService.Sha256HexAsync(uploadSrc);
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            client.UploadFileAsync(baseUrl, "445566", uploadSrc, "/bad-upload.dat", uploadData.Length, new TransferControl(), _ => { }, new string('f', 64)));
+
+        var upResp = await client.UploadFileAsync(baseUrl, "445566", uploadSrc, "/verified-upload.dat", uploadData.Length, new TransferControl(), _ => { }, uploadSha);
+        Assert.True(upResp.Ok);
+        Assert.True(upResp.Verified);
+        Assert.Equal(uploadSha, upResp.Sha256);
+
+        var remoteSha = await client.FetchRemoteSha256Async(baseUrl, "445566", "/verified-upload.dat");
+        Assert.Equal(uploadSha, remoteSha);
+
+        var dlDest = Path.Combine(_dstDir, "downloaded.dat");
+        var dlRes = await client.DownloadFileAsync(baseUrl, "445566", "/verified-upload.dat", dlDest, new TransferControl(), _ => { }, computeSha256: true);
+        Assert.Equal(uploadSha, dlRes.Sha256Hex);
+        Assert.Equal(uploadData, await File.ReadAllBytesAsync(dlDest));
+
+        server.Stop();
+    }
+
+    [Fact]
+    public async Task FolderSyncService_IncrementalMirrorAndTwoWayMerge()
+    {
+        var leftRoot = Path.Combine(_rootDir, "sync-left");
+        var rightRoot = Path.Combine(_rootDir, "sync-right");
+        Directory.CreateDirectory(Path.Combine(leftRoot, "Docs"));
+        Directory.CreateDirectory(Path.Combine(rightRoot, "Docs"));
+
+        var sameL = Path.Combine(leftRoot, "Docs", "same.txt");
+        var sameR = Path.Combine(rightRoot, "Docs", "same.txt");
+        await File.WriteAllTextAsync(sameL, "identical-content");
+        await File.WriteAllTextAsync(sameR, "identical-content");
+        var fixedTime = new DateTime(2025, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(sameL, fixedTime);
+        File.SetLastWriteTimeUtc(sameR, fixedTime);
+
+        var onlyLeft = Path.Combine(leftRoot, "new-file.txt");
+        await File.WriteAllTextAsync(onlyLeft, "fresh-from-left");
+
+        var extraRight = Path.Combine(rightRoot, "obsolete.txt");
+        await File.WriteAllTextAsync(extraRight, "delete-me");
+
+        var unified = new UnifiedTransferService(new WindowsMTPService(), new AndroidADBService(), new WindowsIOSService());
+        var sync = new FolderSyncService(unified, new ChecksumService());
+
+        var planInc = await sync.AnalyzeSyncAsync(
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, leftRoot),
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, rightRoot),
+            SyncDirectionMode.LeftToRightIncremental,
+            SyncComparisonMethod.Sha256Checksum,
+            includeHidden: false,
+            deleteExtra: false);
+
+        Assert.Equal(1, planInc.CopyCount);
+        Assert.Equal(1, planInc.SkipCount);
+        Assert.Equal(0, planInc.DeleteCount);
+
+        var reportInc = await sync.ExecuteSyncAsync(planInc, new TransferControl(), verifySha256: true, _ => { });
+        Assert.Equal(1, reportInc.CopiedCount);
+        Assert.Equal(1, reportInc.SkippedCount);
+        Assert.True(File.Exists(Path.Combine(rightRoot, "new-file.txt")));
+        Assert.True(File.Exists(extraRight));
+
+        // Now test Mirror Delete
+        var planMirror = await sync.AnalyzeSyncAsync(
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, leftRoot),
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, rightRoot),
+            SyncDirectionMode.LeftToRightMirror,
+            SyncComparisonMethod.SizeAndModifiedDate,
+            includeHidden: false,
+            deleteExtra: true);
+
+        Assert.Equal(1, planMirror.DeleteCount);
+        var reportMirror = await sync.ExecuteSyncAsync(planMirror, new TransferControl(), verifySha256: false, _ => { });
+        Assert.Equal(1, reportMirror.DeletedCount);
+        Assert.False(File.Exists(extraRight));
+    }
+
+    [Fact]
+    public async Task DeepSearchService_FindsNestedHiddenFilteredAndParsesAdb()
+    {
+        var searchRoot = Path.Combine(_rootDir, "search-tree");
+        Directory.CreateDirectory(Path.Combine(searchRoot, "Alpha", "Beta"));
+        Directory.CreateDirectory(Path.Combine(searchRoot, ".hidden-dir"));
+
+        var matchFile = Path.Combine(searchRoot, "Alpha", "Beta", "vacation-photo.jpg");
+        var hiddenFile = Path.Combine(searchRoot, ".hidden-dir", "vacation-secret.txt");
+        await File.WriteAllTextAsync(matchFile, "img");
+        await File.WriteAllTextAsync(hiddenFile, "sec");
+
+        var unified = new UnifiedTransferService(new WindowsMTPService(), new AndroidADBService(), new WindowsIOSService());
+        var deep = new DeepSearchService();
+
+        var visOnly = await deep.SearchAsync(
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, searchRoot),
+            "vacation",
+            includeHidden: false,
+            unified);
+        Assert.Single(visOnly);
+        Assert.Equal("vacation-photo.jpg", visOnly[0].Name);
+        Assert.Equal("Alpha/Beta", visOnly[0].RelativeSearchPath);
+
+        var parentLoc = DeepSearchService.GetParentFolderLocation(visOnly[0]);
+        Assert.Equal(Path.GetFullPath(Path.Combine(searchRoot, "Alpha", "Beta")), Path.GetFullPath(parentLoc.Path));
+
+        var withHidden = await deep.SearchAsync(
+            RemoteLocation.Local(EndpointPlatform.WindowsPC, searchRoot),
+            "vacation",
+            includeHidden: true,
+            unified);
+        Assert.Equal(2, withHidden.Count);
+
+        const string adbRaw = "F\t2048\t/sdcard/DCIM/Camera/IMG_001.jpg\nD\t0\t/sdcard/DCIM/Restored\nF\t12\t/sdcard/.trash/IMG_001_hidden.jpg\n";
+        var adbParsed = AndroidADBService.ParseDeepSearchOutput(adbRaw, "SER1", "/sdcard", showHidden: false);
+        Assert.Equal(2, adbParsed.Count);
+        Assert.Equal("DCIM/Camera", adbParsed[0].RelativeSearchPath);
+    }
 }

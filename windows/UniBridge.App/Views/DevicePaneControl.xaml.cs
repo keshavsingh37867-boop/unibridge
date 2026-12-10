@@ -312,6 +312,14 @@ public partial class DevicePaneControl : UserControl
         if (ViewModel is not null) InspectSelectionRequested?.Invoke(this, ViewModel);
     }
 
+    private void RevealContaining_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not null)
+        {
+            _ = ViewModel.RevealInContainingFolderAsync();
+        }
+    }
+
     private void CopyPath_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is not null) CopyPathRequested?.Invoke(this, ViewModel);

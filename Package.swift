@@ -44,8 +44,13 @@ let package = Package(
             dependencies: ["CDeviceBridge"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("DiskArbitration"),
+                .linkedFramework("ImageIO"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Network"),
+                .linkedFramework("PDFKit"),
                 .linkedFramework("UniformTypeIdentifiers")
             ]
         ),
@@ -56,6 +61,8 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVKit"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreImage"),
+                .linkedFramework("Network"),
                 .linkedFramework("PDFKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UniformTypeIdentifiers"),

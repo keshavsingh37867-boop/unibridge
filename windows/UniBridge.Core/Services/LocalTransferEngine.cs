@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using UniBridge.Core.Models;
 
 namespace UniBridge.Core.Services;
@@ -33,7 +34,8 @@ public sealed class LocalTransferEngine
         string? destinationFileSystemHint,
         TransferControl control,
         Func<TransferProgressSnapshot, Task> onProgress,
-        Func<ConflictPrompt, Task<ConflictDecision>> onConflict)
+        Func<ConflictPrompt, Task<ConflictDecision>> onConflict,
+        bool verifySha256 = false)
     {
         if (sources.Count == 0)
         {
@@ -69,6 +71,8 @@ public sealed class LocalTransferEngine
         long bytesTransferred = 0;
         int filesCompleted = 0;
         int filesSkipped = 0;
+        int filesVerified = 0;
+        string? lastVerifiedSha = null;
         double emaSpeed = 0;
         var lastEmit = Stopwatch.StartNew();
         var movedSourceFiles = new List<string>();
@@ -159,16 +163,21 @@ public sealed class LocalTransferEngine
             if (mode == TransferMode.Move && _allowSameVolumeMoveShortcut && AreSameRoot(file.Source, destPath))
             {
                 File.Move(file.Source, destPath, overwrite: true);
+                if (verifySha256)
+                {
+                    lastVerifiedSha = await ChecksumService.Sha256HexAsync(destPath, control.Token).ConfigureAwait(false);
+                    filesVerified++;
+                }
                 bytesTransferred += file.Size;
                 filesCompleted++;
-                await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed)).ConfigureAwait(false);
+                await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed, filesVerified, lastVerifiedSha)).ConfigureAwait(false);
                 continue;
             }
 
             var tempPath = Path.Combine(parentDir, $".unibridge.{Guid.NewGuid():N}.part");
             try
             {
-                await CopyChunkedAsync(file.Source, tempPath, control, async (chunkBytes, seconds) =>
+                var sourceSha = await CopyChunkedAsync(file.Source, tempPath, control, verifySha256, async (chunkBytes, seconds) =>
                 {
                     bytesTransferred += chunkBytes;
                     if (seconds > 0)
@@ -179,9 +188,20 @@ public sealed class LocalTransferEngine
                     if (_progressIntervalMs == 0 || lastEmit.ElapsedMilliseconds >= _progressIntervalMs)
                     {
                         lastEmit.Restart();
-                        await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed)).ConfigureAwait(false);
+                        await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed, filesVerified, lastVerifiedSha)).ConfigureAwait(false);
                     }
                 }).ConfigureAwait(false);
+
+                if (verifySha256 && sourceSha is not null)
+                {
+                    var destSha = await ChecksumService.Sha256HexAsync(tempPath, control.Token).ConfigureAwait(false);
+                    if (!string.Equals(sourceSha, destSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new TransferException($"SHA-256 checksum mismatch for {file.Name}. Expected {sourceSha}, got {destSha}.");
+                    }
+                    lastVerifiedSha = destSha;
+                    filesVerified++;
+                }
 
                 try
                 {
@@ -206,7 +226,7 @@ public sealed class LocalTransferEngine
                 movedSourceFiles.Add(file.Source);
             }
 
-            await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed)).ConfigureAwait(false);
+            await onProgress(MakeSnapshot(plan.TotalBytes, bytesTransferred, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed, filesVerified, lastVerifiedSha)).ConfigureAwait(false);
         }
 
         if (mode == TransferMode.Move)
@@ -227,13 +247,15 @@ public sealed class LocalTransferEngine
         return (filesCompleted, filesSkipped);
     }
 
-    private async Task CopyChunkedAsync(
+    private async Task<string?> CopyChunkedAsync(
         string sourcePath,
         string tempDestPath,
         TransferControl control,
+        bool computeSha256,
         Func<int, double, Task> onChunk)
     {
         var buffer = new byte[_chunkSize];
+        using var hasher = computeSha256 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         await using var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, _chunkSize, useAsync: true);
         await using var dst = new FileStream(tempDestPath, FileMode.Create, FileAccess.Write, FileShare.None, _chunkSize, useAsync: true);
 
@@ -244,12 +266,14 @@ public sealed class LocalTransferEngine
             sw.Restart();
             int read = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), control.Token).ConfigureAwait(false);
             if (read == 0) break;
+            hasher?.AppendData(buffer, 0, read);
             await dst.WriteAsync(buffer.AsMemory(0, read), control.Token).ConfigureAwait(false);
             sw.Stop();
             await onChunk(read, sw.Elapsed.TotalSeconds).ConfigureAwait(false);
         }
 
         await dst.FlushAsync(control.Token).ConfigureAwait(false);
+        return hasher is null ? null : Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
     }
 
     private sealed record PlannedFile(string RootSource, string Source, string Destination, string Name, long Size);
@@ -309,7 +333,15 @@ public sealed class LocalTransferEngine
     }
 
     private static TransferProgressSnapshot MakeSnapshot(
-        long totalBytes, long transferred, int totalFiles, int completed, int skipped, string currentFile, double speed)
+        long totalBytes,
+        long transferred,
+        int totalFiles,
+        int completed,
+        int skipped,
+        string currentFile,
+        double speed,
+        int filesVerified = 0,
+        string? lastVerifiedSha256 = null)
     {
         var remaining = Math.Max(0, totalBytes - transferred);
         double? eta = remaining > 0 && speed > 1024 ? remaining / speed : null;
@@ -322,7 +354,9 @@ public sealed class LocalTransferEngine
             FilesSkipped = skipped,
             CurrentFileName = currentFile,
             SpeedBytesPerSecond = speed,
-            EstimatedSecondsRemaining = eta
+            EstimatedSecondsRemaining = eta,
+            FilesVerified = filesVerified,
+            LastVerifiedSha256 = lastVerifiedSha256
         };
     }
 

@@ -198,6 +198,55 @@ struct InspectorView: View {
                     metaRow("Modified", Self.dateFormatter.string(from: entry.modifiedDate))
                 }
                 metaRow("Path", entry.localURL?.path ?? entry.location.displayPath)
+
+                if !entry.isDirectory || entry.isPackage {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("SHA-256 CHECKSUM")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+
+                        if state.inspectorChecksumEntryID == entry.id, state.inspectorChecksumLoading {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Computing SHA-256...")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if state.inspectorChecksumEntryID == entry.id, let digest = state.inspectorChecksumValue {
+                            Text(digest)
+                                .font(.system(size: 10, design: .monospaced))
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+                                .padding(6)
+                                .background(Color.green.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            Button {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(digest, forType: .string)
+                                state.showToast("SHA-256 Copied", subtitle: String(digest.prefix(16)) + "...", icon: "checkmark.shield.fill", style: .success)
+                            } label: {
+                                Label("Copy SHA-256", systemImage: "doc.on.clipboard")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        } else {
+                            if state.inspectorChecksumEntryID == entry.id, let err = state.inspectorChecksumError {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                            Button {
+                                state.computeInspectorSHA256(for: entry)
+                            } label: {
+                                Label("Compute SHA-256", systemImage: "checkmark.shield")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
 
             Divider()

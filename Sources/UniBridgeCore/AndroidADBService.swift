@@ -238,6 +238,113 @@ public final class AndroidADBService: Sendable {
         onProgress(fileSize)
     }
 
+    public func computeRemoteSHA256(serial: String, remotePath: String) async throws -> String {
+        guard let adbPath = Self.locateADBBinary() else { throw AndroidADBError.adbNotInstalled }
+        let q = Self.shellQuote(remotePath)
+        let script = "if command -v sha256sum >/dev/null 2>&1; then sha256sum \(q); elif command -v toybox >/dev/null 2>&1; then toybox sha256sum \(q); else exit 2; fi"
+        let out = try await runADB(adbPath: adbPath, args: ["-s", serial, "shell", script], timeoutSeconds: 120)
+        let firstToken = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .first
+            .map(String.init) ?? ""
+        guard firstToken.count == 64, firstToken.allSatisfy({ $0.isHexDigit }) else {
+            throw AndroidADBError.commandFailed("Device did not return a valid SHA-256 digest.")
+        }
+        return firstToken.lowercased()
+    }
+
+    public func deepSearch(
+        serial: String,
+        rootPath: String,
+        query: String,
+        showHidden: Bool,
+        maxResults: Int = 300
+    ) async throws -> [BrowserEntry] {
+        guard let adbPath = Self.locateADBBinary() else { throw AndroidADBError.adbNotInstalled }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let sanitizedPattern = trimmed
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "*", with: "\\*")
+            .replacingOccurrences(of: "?", with: "\\?")
+            .replacingOccurrences(of: "[", with: "\\[")
+        let qRoot = Self.shellQuote(rootPath)
+        let qPattern = Self.shellQuote("*\(sanitizedPattern)*")
+        let hiddenClause = showHidden ? "" : "! -path '*/.*'"
+
+        let script = """
+        ROOT=\(qRoot)
+        if [ ! -d "$ROOT" ]; then echo "__ERR__Folder not found"; exit 1; fi
+        count=0
+        find "$ROOT" \(hiddenClause) -iname \(qPattern) 2>/dev/null | while IFS= read -r p; do
+          [ "$p" = "$ROOT" ] && continue
+          if [ -d "$p" ]; then t="D"; else t="F"; fi
+          s=$(stat -c "%s|%Y" "$p" 2>/dev/null || echo "0|0")
+          printf "%s|%s|%s\\n" "$t" "$s" "$p"
+          count=$((count + 1))
+          [ "$count" -ge \(max(1, maxResults)) ] && break
+        done
+        true
+        """
+
+        let out = try await runADB(adbPath: adbPath, args: ["-s", serial, "shell", script], timeoutSeconds: 30)
+        return try Self.parseDeepSearchOutput(serial: serial, rootPath: rootPath, output: out, showHidden: showHidden)
+    }
+
+    public static func parseDeepSearchOutput(
+        serial: String,
+        rootPath: String,
+        output: String,
+        showHidden: Bool
+    ) throws -> [BrowserEntry] {
+        var results: [BrowserEntry] = []
+        let cleanRoot = rootPath == "/" ? "/" : rootPath.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if line.isEmpty { continue }
+            if line.hasPrefix("__ERR__") {
+                throw AndroidADBError.commandFailed(String(line.dropFirst("__ERR__".count)))
+            }
+            let fields = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
+            guard fields.count == 4 else { continue }
+            let isDir = fields[0] == "D"
+            let size = Int64(fields[1]) ?? 0
+            let mtime = Int64(fields[2]) ?? 0
+            let fullPath = String(fields[3])
+            let name = (fullPath as NSString).lastPathComponent
+            let hidden = name.hasPrefix(".") || fullPath.split(separator: "/").contains { $0.hasPrefix(".") }
+            if !showHidden && hidden { continue }
+
+            let relPath: String
+            if cleanRoot == "/" {
+                relPath = String(fullPath.dropFirst(1))
+            } else if fullPath.hasPrefix(cleanRoot + "/") {
+                relPath = String(fullPath.dropFirst(cleanRoot.count + 1))
+            } else {
+                relPath = name
+            }
+
+            results.append(
+                BrowserEntry(
+                    id: "adb::\(serial)::\(fullPath)",
+                    name: name,
+                    isDirectory: isDir,
+                    isPackage: false,
+                    size: isDir ? 0 : size,
+                    modifiedDate: mtime > 0 ? Date(timeIntervalSince1970: TimeInterval(mtime)) : Date.distantPast,
+                    isHidden: hidden,
+                    location: .adb(serial: serial, path: fullPath),
+                    remotePath: fullPath,
+                    relativeSearchPath: relPath
+                )
+            )
+        }
+
+        return results
+    }
+
     private func fetchStorageInfo(adbPath: String, serial: String) async -> (total: Int64, available: Int64) {
         guard let out = try? await runADB(adbPath: adbPath, args: ["-s", serial, "shell", "df -k /sdcard"], timeoutSeconds: 4) else {
             return (0, 0)

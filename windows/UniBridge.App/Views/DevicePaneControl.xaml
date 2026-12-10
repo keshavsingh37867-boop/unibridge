@@ -369,51 +369,82 @@
                         </Grid.ColumnDefinitions>
 
                         <Grid Grid.Column="0">
-                            <TextBox x:Name="SearchBox"
-                                     Style="{StaticResource DarkTextBoxStyle}"
-                                     Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                                     Padding="26,5,24,5" />
-                            <TextBlock FontFamily="Segoe MDL2 Assets"
-                                       Text="&#xE721;"
-                                       Foreground="{StaticResource TextSecondaryBrush}"
-                                       IsHitTestVisible="False"
-                                       VerticalAlignment="Center"
-                                       Margin="8,0,0,0" />
-                            <TextBlock Text="Filter folder..."
-                                       Foreground="{StaticResource TextSecondaryBrush}"
-                                       IsHitTestVisible="False"
-                                       VerticalAlignment="Center"
-                                       Margin="28,0,0,0">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                            <Button Command="{Binding ClearSearchCommand}"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Center"
-                                    Margin="0,0,6,0"
-                                    Background="Transparent"
-                                    BorderThickness="0"
-                                    Cursor="Hand">
-                                <Button.Style>
-                                    <Style TargetType="Button">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
-                            </Button>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0">
+                                <TextBox x:Name="SearchBox"
+                                         Style="{StaticResource DarkTextBoxStyle}"
+                                         Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                                         Padding="26,5,24,5" />
+                                <TextBlock FontFamily="Segoe MDL2 Assets"
+                                           Text="&#xE721;"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="8,0,0,0" />
+                                <TextBlock Text="Filter folder..."
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="28,0,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <Button Command="{Binding ClearSearchCommand}"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,6,0"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Cursor="Hand">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
+                                </Button>
+                            </Grid>
+                            <ToggleButton Grid.Column="1"
+                                          IsChecked="{Binding IsDeepSearch, Mode=TwoWay}"
+                                          ToolTip="Toggle Deep Search recursively through subfolders"
+                                          Cursor="Hand"
+                                          Padding="8,4"
+                                          Margin="6,0,0,0">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="DeepBd"
+                                                Background="{StaticResource BgElevatedBrush}"
+                                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="{TemplateBinding Padding}">
+                                            <TextBlock Text="Deep" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="DeepBd" Property="Background" Value="#2D1F47" />
+                                                <Setter TargetName="DeepBd" Property="BorderBrush" Value="#A855F7" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
                         </Grid>
 
                         <ComboBox Grid.Column="1"
@@ -508,6 +539,36 @@
 
             <!-- 5. File Browser List & Grid / Selection Action Bar / Overlays -->
             <Grid Grid.Row="4">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Deep Search Status Bar -->
+                <Border Grid.Row="0"
+                        Background="#1A1528"
+                        BorderBrush="#581C87"
+                        BorderThickness="0,0,0,1"
+                        Padding="12,5"
+                        Visibility="{Binding HasDeepSearchStatus, Converter={StaticResource BoolToVis}}">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" Foreground="#C084FC" FontSize="11" VerticalAlignment="Center" Margin="0,0,7,0" />
+                            <TextBlock Text="{Binding DeepSearchStatusText}" Foreground="#E9D5FF" FontSize="11" />
+                        </StackPanel>
+                        <ProgressBar IsIndeterminate="True"
+                                     Width="90"
+                                     Height="3"
+                                     HorizontalAlignment="Right"
+                                     VerticalAlignment="Center"
+                                     Foreground="#A855F7"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Visibility="{Binding IsDeepSearching, Converter={StaticResource BoolToVis}}" />
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1">
                 <!-- LIST MODE -->
                 <ListView x:Name="FileListView"
                           Visibility="{Binding IsListView, Converter={StaticResource BoolToVis}}"
@@ -536,6 +597,7 @@
                             <Separator />
                             <MenuItem Header="Open Folder / Review Content" Click="OpenSelected_Click" />
                             <MenuItem Header="Open in Default App" Click="OpenExternalSelected_Click" />
+                            <MenuItem Header="Reveal in Containing Folder" Click="RevealContaining_Click" IsEnabled="{Binding CanRevealInContainingFolder}" />
                         </ContextMenu>
                     </ListView.ContextMenu>
                     <ListView.ItemContainerStyle>
@@ -597,17 +659,26 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0"
-                                                       FontFamily="Segoe MDL2 Assets"
-                                                       Text="{Binding IconGlyph}"
-                                                       Foreground="{Binding IconColor}"
-                                                       FontSize="15"
-                                                       VerticalAlignment="Center"
-                                                       Margin="0,0,8,0" />
-                                            <TextBlock Grid.Column="1"
-                                                       Text="{Binding Name}"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       VerticalAlignment="Center" />
+                                            <Grid Grid.Column="0" Width="20" Height="20" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                <TextBlock FontFamily="Segoe MDL2 Assets"
+                                                           Text="{Binding IconGlyph}"
+                                                           Foreground="{Binding IconColor}"
+                                                           FontSize="15"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                                <Image Source="{Binding Thumbnail}"
+                                                       Stretch="UniformToFill"
+                                                       Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}" />
+                                            </Grid>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding RelativeSearchPathText}"
+                                                           FontSize="10"
+                                                           Foreground="#C084FC"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Visibility="{Binding HasRelativeSearchPath, Converter={StaticResource BoolToVis}}" />
+                                            </StackPanel>
                                             <Border Grid.Column="2"
                                                     Visibility="{Binding HasExtensionBadge, Converter={StaticResource BoolToVis}}"
                                                     Background="#26303D"
@@ -697,6 +768,7 @@
                             <Separator />
                             <MenuItem Header="Open Folder / Review Content" Click="OpenSelected_Click" />
                             <MenuItem Header="Open in Default App" Click="OpenExternalSelected_Click" />
+                            <MenuItem Header="Reveal in Containing Folder" Click="RevealContaining_Click" IsEnabled="{Binding CanRevealInContainingFolder}" />
                         </ContextMenu>
                     </ListView.ContextMenu>
                     <ListView.ItemsPanel>
@@ -980,6 +1052,7 @@
                                    Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
+            </Grid>
             </Grid>
 
             <!-- 6. Footer -->

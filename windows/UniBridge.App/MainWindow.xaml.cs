@@ -57,6 +57,8 @@ public partial class MainWindow : Window
         _hwndSource?.RemoveHook(WndProc);
         _usbDebounceTimer.Stop();
         _viewModel.ClearPreviewCache();
+        _viewModel.WifiServer.Stop();
+        _viewModel.WifiDiscovery.Stop();
         base.OnClosed(e);
     }
 
@@ -80,9 +82,25 @@ public partial class MainWindow : Window
 
         var activePane = _viewModel.ActivePane;
         var activeControl = ReferenceEquals(activePane, _viewModel.LeftPane) ? LeftPaneView : RightPaneView;
-        bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
 
-        if (ctrl && e.Key == Key.A)
+        if (ctrl && shift && e.Key == Key.W)
+        {
+            _viewModel.OpenWiFiPairingCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (ctrl && shift && e.Key == Key.Y)
+        {
+            _viewModel.OpenFolderSyncCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (ctrl && shift && e.Key == Key.V)
+        {
+            _viewModel.ToggleVerifySha256Command.Execute(null);
+            e.Handled = true;
+        }
+        else if (ctrl && e.Key == Key.A)
         {
             activeControl.SelectAllItems();
             e.Handled = true;
@@ -186,6 +204,18 @@ public partial class MainWindow : Window
                 Owner = this
             };
             reviewWindow.ShowDialog();
+        };
+
+        _viewModel.OpenWiFiPairingRequested += () =>
+        {
+            var dlg = new WiFiPairingWindow(_viewModel) { Owner = this };
+            dlg.Show();
+        };
+
+        _viewModel.OpenFolderSyncRequested += () =>
+        {
+            var dlg = new FolderSyncWindow(_viewModel) { Owner = this };
+            dlg.ShowDialog();
         };
     }
 

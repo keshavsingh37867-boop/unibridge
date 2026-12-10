@@ -347,4 +347,100 @@ public sealed class AndroidADBService
             throw new IOException(string.IsNullOrWhiteSpace(err) ? "ADB transfer failed." : err.Trim());
         }
     }
+
+    public async Task<string> ComputeRemoteSha256Async(string serial, string remotePath, CancellationToken ct = default)
+    {
+        var adb = LocateAdbBinary() ?? throw new InvalidOperationException("adb.exe not found.");
+        var cmd = $"sha256sum {ShellQuote(remotePath)} || toybox sha256sum {ShellQuote(remotePath)}";
+        var output = await RunAdbAsync(adb, ["-s", serial, "shell", cmd], TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
+        var token = output.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(token) || token.Length != 64)
+        {
+            throw new IOException($"Could not compute SHA-256 on Android device: {output.Trim()}");
+        }
+        return token.ToLowerInvariant();
+    }
+
+    public async Task<List<BrowserEntry>> DeepSearchAsync(
+        string serial,
+        string rootPath,
+        string query,
+        bool showHidden,
+        int maxResults = 300,
+        CancellationToken ct = default)
+    {
+        var adb = LocateAdbBinary() ?? throw new InvalidOperationException("adb.exe not found.");
+        var escapedRoot = ShellQuote(string.IsNullOrEmpty(rootPath) ? "/sdcard" : rootPath);
+        var safeQuery = query.Replace("'", string.Empty).Replace("\"", string.Empty).Replace("*", string.Empty);
+        var pattern = ShellQuote($"*{safeQuery}*");
+        var script =
+            $"find {escapedRoot} -maxdepth 8 -iname {pattern} 2>/dev/null | head -n {maxResults} | " +
+            "while IFS= read -r p; do " +
+            "if [ -d \"$p\" ]; then printf 'D\\t0\\t%s\\n' \"$p\"; " +
+            "elif [ -f \"$p\" ]; then sz=$(stat -c %s \"$p\" 2>/dev/null || wc -c < \"$p\" 2>/dev/null || echo 0); printf 'F\\t%s\\t%s\\n' \"$sz\" \"$p\"; fi; " +
+            "done; true";
+
+        var output = await RunAdbAsync(adb, ["-s", serial, "shell", script], TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
+        return ParseDeepSearchOutput(output, serial, rootPath, showHidden);
+    }
+
+    public static List<BrowserEntry> ParseDeepSearchOutput(
+        string output,
+        string serial,
+        string rootPath,
+        bool showHidden)
+    {
+        var results = new List<BrowserEntry>();
+        var normalizedRoot = (rootPath ?? "/").TrimEnd('/');
+        if (string.IsNullOrEmpty(normalizedRoot)) normalizedRoot = "/";
+
+        foreach (var rawLine in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = rawLine.Split('\t', 3);
+            if (parts.Length < 3) continue;
+
+            var kind = parts[0].Trim();
+            if (!long.TryParse(parts[1].Trim(), out var size)) size = 0;
+            var fullPath = parts[2].Trim();
+            if (string.IsNullOrEmpty(fullPath)) continue;
+
+            var trimmed = fullPath.TrimEnd('/');
+            var slashIdx = trimmed.LastIndexOf('/');
+            var name = slashIdx >= 0 ? trimmed[(slashIdx + 1)..] : trimmed;
+            if (string.IsNullOrEmpty(name)) continue;
+
+            var isHidden = fullPath.Split('/').Any(seg => seg.StartsWith('.') && seg.Length > 1);
+            if (!showHidden && isHidden) continue;
+
+            var parentPath = slashIdx > 0 ? trimmed[..slashIdx] : "/";
+            var relParent = string.Empty;
+            if (normalizedRoot == "/")
+            {
+                relParent = parentPath.TrimStart('/');
+            }
+            else if (parentPath.StartsWith(normalizedRoot + "/", StringComparison.Ordinal))
+            {
+                relParent = parentPath[(normalizedRoot.Length + 1)..];
+            }
+
+            results.Add(new BrowserEntry
+            {
+                Id = $"adb::{serial}::{fullPath}",
+                Name = name,
+                IsDirectory = kind == "D",
+                Size = kind == "D" ? 0 : size,
+                ModifiedDate = DateTime.MinValue,
+                IsHidden = isHidden,
+                RelativeSearchPath = relParent,
+                Location = new RemoteLocation
+                {
+                    Platform = EndpointPlatform.AndroidADB,
+                    DeviceId = serial,
+                    Path = fullPath
+                }
+            });
+        }
+
+        return results;
+    }
 }

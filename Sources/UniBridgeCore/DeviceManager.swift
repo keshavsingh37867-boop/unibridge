@@ -3,13 +3,15 @@ import Foundation
 import IOKit
 import IOKit.usb
 
-/// Unified coordinator discovering Mac, USB/OTG Pendrives, Android (MTP & ADB), and iOS devices.
+/// Unified coordinator discovering Mac, USB/OTG Pendrives, Android (MTP & ADB), iOS, and Wi-Fi/LAN peers.
 @MainActor
 public final class DeviceManager: ObservableObject {
     public let driveMonitor = DriveMonitor()
     public let mtpService = AndroidMTPService()
     public let adbService = AndroidADBService()
     public let iosService = IOSDeviceService()
+    public let wifiServer = WiFiLANServer()
+    public let wifiDiscovery = WiFiDiscoveryService()
 
     @Published public private(set) var endpoints: [StorageEndpoint] = [StorageEndpoint.macHome()]
     @Published public private(set) var isScanning: Bool = false
@@ -30,6 +32,15 @@ public final class DeviceManager: ObservableObject {
                 self.scheduleRefresh(delayMs: 250)
             }
             .store(in: &cancellables)
+
+        wifiDiscovery.$pairedPeers
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, !self.isScanning else { return }
+                self.scheduleRefresh(delayMs: 150)
+            }
+            .store(in: &cancellables)
     }
 
     public func start() {
@@ -42,6 +53,9 @@ public final class DeviceManager: ObservableObject {
                 self?.scheduleRefresh(delayMs: 350)
             }
         }
+        wifiDiscovery.start(selfPeerID: wifiServer.peerID) { [weak wifiServer] in
+            wifiServer?.port ?? 0
+        }
         startUSBHardwareWatcher()
         refreshAllDevices()
     }
@@ -50,6 +64,8 @@ public final class DeviceManager: ObservableObject {
         pendingScanTask?.cancel()
         driveMonitor.stop()
         iosService.stopMonitoring()
+        wifiDiscovery.stop()
+        wifiServer.stop()
         stopUSBHardwareWatcher()
         isStarted = false
     }
@@ -96,14 +112,15 @@ public final class DeviceManager: ObservableObject {
         async let iosList = iosService.discoverEndpoints()
         async let adbList = adbService.discoverEndpoints()
         async let mtpList = mtpService.discoverEndpoints()
+        async let wifiList = wifiDiscovery.refreshPairedPeersStatus()
 
-        let (ios, adb, mtp) = await (iosList, adbList, mtpList)
+        let (ios, adb, mtp, wifi) = await (iosList, adbList, mtpList, wifiList)
         // Preserve previously discovered MTP endpoints if an active MTP transfer skipped the bus rescan.
         let effectiveMTP = mtpService.isTransferring && mtp.isEmpty
             ? endpoints.filter { $0.platform == .androidMTP }
             : mtp
 
-        endpoints = [macEndpoint] + pendriveEndpoints + effectiveMTP + adb + ios
+        endpoints = [macEndpoint] + pendriveEndpoints + effectiveMTP + adb + ios + wifi
     }
 
     // MARK: - IOKit USB Attach / Detach Watcher

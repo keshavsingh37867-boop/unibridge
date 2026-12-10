@@ -28,7 +28,10 @@ struct DevicePaneView: View {
     }
 
     private var searchTextBinding: Binding<String> {
-        side == .left ? $state.leftPane.searchText : $state.rightPane.searchText
+        Binding(
+            get: { state.pane(side).searchText },
+            set: { state.updateSearchText($0, in: side) }
+        )
     }
 
     private var paneAccent: Color {
@@ -54,6 +57,10 @@ struct DevicePaneView: View {
                 } else {
                     navigationAndSearchBar
                     Divider()
+                    if model.isDeepSearchEnabled && !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        deepSearchStatusBar
+                        Divider()
+                    }
                     categoryFilterBar
                     Divider()
                     if model.viewMode == .list {
@@ -231,6 +238,7 @@ struct DevicePaneView: View {
         let pendrives = state.endpoints.filter { $0.platform == .pendrive }
         let androids = state.endpoints.filter { $0.platform == .androidMTP || $0.platform == .androidADB }
         let iosDevices = state.endpoints.filter { $0.platform == .iosMedia || $0.platform == .iosApp }
+        let wifiPeers = state.endpoints.filter { $0.platform == .wifiLAN }
 
         if !macs.isEmpty {
             Section("macOS") {
@@ -252,8 +260,18 @@ struct DevicePaneView: View {
                 ForEach(iosDevices) { ep in endpointButton(ep) }
             }
         }
+        if !wifiPeers.isEmpty {
+            Section("Wi-Fi / LAN Peers") {
+                ForEach(wifiPeers) { ep in endpointButton(ep) }
+            }
+        }
 
         Divider()
+        Button {
+            state.showWiFiPairingSheet = true
+        } label: {
+            Label("Wi-Fi / LAN & QR Pairing...", systemImage: "wifi")
+        }
         Button {
             state.chooseCustomFolderEndpoint(in: side)
         } label: {
@@ -300,6 +318,41 @@ struct DevicePaneView: View {
             .padding(.vertical, 7)
         }
         .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
+    }
+
+    private var deepSearchStatusBar: some View {
+        HStack(spacing: 8) {
+            if model.isDeepSearching {
+                ProgressView().controlSize(.small)
+                Text("Deep searching subfolders (\(model.deepSearchScannedFolders) folders, \(entries.count) matches)...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Stop") {
+                    state.cancelDeepSearch(in: side)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            } else {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                Text("Deep search: \(entries.count) recursive match\(entries.count == 1 ? "" : "es") under \(model.currentLocation?.displayPath ?? "/")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Clear Deep") {
+                    state.toggleDeepSearch(in: side)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.08))
     }
 
     private func deviceStatusBanner(endpoint: StorageEndpoint) -> some View {
@@ -367,10 +420,10 @@ struct DevicePaneView: View {
             breadcrumbBar
 
             HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: model.isDeepSearchEnabled ? "sparkle.magnifyingglass" : "magnifyingglass")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("Filter...", text: searchTextBinding)
+                    .foregroundStyle(model.isDeepSearchEnabled ? Color.accentColor : Color.secondary)
+                TextField(model.isDeepSearchEnabled ? "Deep search..." : "Filter...", text: searchTextBinding)
                     .textFieldStyle(.plain)
                     .font(.caption)
                 if !searchTextBinding.wrappedValue.isEmpty {
@@ -390,9 +443,20 @@ struct DevicePaneView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                    .stroke(model.isDeepSearchEnabled ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.25), lineWidth: 1)
             )
             .frame(width: 145)
+
+            Button {
+                state.toggleDeepSearch(in: side)
+            } label: {
+                Text("Deep")
+                    .font(.caption2.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(model.isDeepSearchEnabled ? .accentColor : .secondary)
+            .controlSize(.small)
+            .help("Toggle recursive Deep Search across subfolders and connected devices")
 
             Button {
                 state.setActivePane(side)
@@ -586,6 +650,7 @@ struct DevicePaneView: View {
                                 isSelected: model.selection.contains(entry.id),
                                 isDropTarget: isDropFolder,
                                 canQuickCopy: canQuickCopyToOppositePane,
+                                thumbnailService: state.thumbnailService,
                                 onClick: { modifiers in
                                     state.handleRowClick(entry: entry, side: side, modifiers: modifiers)
                                 },
@@ -626,6 +691,7 @@ struct DevicePaneView: View {
                                 isSelected: model.selection.contains(entry.id),
                                 isDropTarget: isDropFolder,
                                 canQuickCopy: canQuickCopyToOppositePane,
+                                thumbnailService: state.thumbnailService,
                                 onClick: { modifiers in
                                     state.handleRowClick(entry: entry, side: side, modifiers: modifiers)
                                 },
@@ -837,20 +903,27 @@ struct DevicePaneView: View {
 
     private func attentionStateView(endpoint: StorageEndpoint) -> some View {
         let isIOS = endpoint.platform == .iosMedia || endpoint.platform == .iosApp
-        let steps: [String] = isIOS
+        let isWiFi = endpoint.platform == .wifiLAN
+        let steps: [String] = isWiFi
             ? [
+                "1. Ensure both devices are connected to the same Wi-Fi / LAN network.",
+                "2. Check that Wi-Fi Sharing is started on the remote UniBridge peer.",
+                "3. Click Rescan below or open Wi-Fi / QR to re-pair."
+            ]
+            : (isIOS
+               ? [
                 "1. Unlock your iPhone/iPad with your passcode.",
                 "2. Tap \"Trust This Computer\" when the prompt appears.",
                 "3. Keep the screen awake and click Retry below."
-            ]
-            : [
+               ]
+               : [
                 "1. Unlock your Android phone screen.",
                 "2. Swipe down Notifications -> tap \"Charging this device via USB\" -> select \"File Transfer (MTP)\".",
                 "3. Or enable Developer Options -> USB Debugging for fast ADB mode."
-            ]
+               ])
 
         return VStack(spacing: 14) {
-            Image(systemName: isIOS ? "iphone.and.arrow.forward" : "lock.shield.fill")
+            Image(systemName: isWiFi ? "wifi.exclamationmark" : (isIOS ? "iphone.and.arrow.forward" : "lock.shield.fill"))
                 .font(.system(size: 42))
                 .foregroundStyle(.orange)
                 .symbolEffect(.pulse)
@@ -1021,6 +1094,14 @@ struct DevicePaneView: View {
             }
         }
 
+        if targets.count == 1 && entry.relativeSearchPath != nil {
+            Button {
+                state.revealInContainingFolder(entry, in: side)
+            } label: {
+                Label("Reveal in Containing Folder", systemImage: "folder.badge.magnifyingglass")
+            }
+        }
+
         if targets.count == 1 {
             Button {
                 state.copyPathToClipboard(entry)
@@ -1064,6 +1145,7 @@ struct DevicePaneView: View {
         case .pendrive: return .orange
         case .androidMTP, .androidADB: return .green
         case .iosMedia, .iosApp: return .indigo
+        case .wifiLAN: return .cyan
         case nil: return .secondary
         }
     }
@@ -1133,6 +1215,16 @@ struct DevicePaneView: View {
                     rolling = rolling == "/" ? "/\(c)" : "\(rolling)/\(c)"
                     out.append((c, .ios(udid: udid, appBundleID: bundleID, path: rolling)))
                 }
+            }
+            return out
+
+        case .wifi(let peerID, let baseURL, let token, let path):
+            var out: [(String, RemoteLocation)] = [(ep.name, .wifi(peerID: peerID, baseURL: baseURL, token: token, path: "/"))]
+            let comps = path.split(separator: "/").map(String.init)
+            var rolling = ""
+            for c in comps {
+                rolling += "/\(c)"
+                out.append((c, .wifi(peerID: peerID, baseURL: baseURL, token: token, path: rolling)))
             }
             return out
         }
@@ -1243,13 +1335,16 @@ private struct BrowserRowView: View {
     let isSelected: Bool
     let isDropTarget: Bool
     let canQuickCopy: Bool
+    let thumbnailService: ThumbnailService
     let onClick: (NSEvent.ModifierFlags) -> Void
     let onDoubleClick: () -> Void
     let onQuickCopy: () -> Void
     let onQuickInspect: () -> Void
 
     @StateObject private var hoverState = UIStateBox(false)
+    @StateObject private var thumbState = UIStateBox<NSImage?>(nil)
     private var isHovered: Bool { hoverState.value }
+    private var thumbnail: NSImage? { thumbState.value }
 
     private static let dateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -1274,16 +1369,36 @@ private struct BrowserRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(nsImage: iconForEntry())
-                .resizable()
-                .frame(width: 19, height: 19)
+            Group {
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 24, height: 24)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                } else {
+                    Image(nsImage: iconForEntry())
+                        .resizable()
+                        .frame(width: 22, height: 22)
+                }
+            }
 
-            Text(entry.name)
-                .font(.system(size: 13))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .opacity(entry.isHidden ? 0.65 : 1.0)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.name)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .opacity(entry.isHidden ? 0.65 : 1.0)
+                if let relPath = entry.relativeSearchPath {
+                    Text(relPath)
+                        .font(.system(size: 10))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.8) : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !entry.isDirectory, !entry.fileExtension.isEmpty {
                 Text(entry.fileExtension.uppercased())
@@ -1360,6 +1475,15 @@ private struct BrowserRowView: View {
                 onClick(flags)
             }
         )
+        .task(id: entry.id) {
+            guard thumbnail == nil,
+                  ThumbnailGenerator.supportsThumbnail(fileName: entry.name, isDirectory: entry.isDirectory && !entry.isPackage)
+            else { return }
+            let loaded = await thumbnailService.thumbnail(for: entry, maxPixelSize: 96)
+            if !Task.isCancelled {
+                thumbState.value = loaded
+            }
+        }
     }
 }
 
@@ -1369,6 +1493,7 @@ private struct BrowserGridCardView: View {
     let isSelected: Bool
     let isDropTarget: Bool
     let canQuickCopy: Bool
+    let thumbnailService: ThumbnailService
     let onClick: (NSEvent.ModifierFlags) -> Void
     let onDoubleClick: () -> Void
     let onQuickCopy: () -> Void
@@ -1471,16 +1596,13 @@ private struct BrowserGridCardView: View {
         )
         .task(id: entry.id) {
             guard thumbnail == nil,
-                  let url = entry.localURL,
-                  !entry.isDirectory,
-                  EntryCategory.images.matches(entry)
+                  ThumbnailGenerator.supportsThumbnail(fileName: entry.name, isDirectory: entry.isDirectory && !entry.isPackage)
             else { return }
-            let loaded = await Task.detached(priority: .utility) {
-                NSImage(contentsOf: url)
-            }.value
+            let loaded = await thumbnailService.thumbnail(for: entry, maxPixelSize: 240)
             if !Task.isCancelled {
                 thumbState.value = loaded
             }
         }
+        .help(entry.relativeSearchPath ?? entry.name)
     }
 }

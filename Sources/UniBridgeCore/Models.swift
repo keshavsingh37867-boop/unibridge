@@ -33,6 +33,7 @@ public enum EndpointPlatform: String, Codable, Sendable, Hashable {
     case androidADB = "Android (ADB)"
     case iosMedia = "iOS Media"
     case iosApp = "iOS App"
+    case wifiLAN = "Wi-Fi / LAN"
 
     public var sfSymbolName: String {
         switch self {
@@ -46,6 +47,8 @@ public enum EndpointPlatform: String, Codable, Sendable, Hashable {
             return "iphone"
         case .iosApp:
             return "app.badge.fill"
+        case .wifiLAN:
+            return "wifi"
         }
     }
 
@@ -145,12 +148,13 @@ public struct MTPPathSegment: Hashable, Sendable {
     }
 }
 
-/// Location pointer inside any supported local or mobile storage device.
+/// Location pointer inside any supported local, mobile, or LAN storage device.
 public enum RemoteLocation: Hashable, Sendable {
     case local(URL)
     case mtp(busLocation: UInt32, devNum: UInt8, storageID: UInt32, folderID: UInt32, trail: [MTPPathSegment])
     case adb(serial: String, path: String)
     case ios(udid: String, appBundleID: String?, path: String)
+    case wifi(peerID: String, baseURL: String, token: String, path: String)
 
     public var localURL: URL? {
         if case .local(let url) = self { return url }
@@ -167,6 +171,8 @@ public enum RemoteLocation: Hashable, Sendable {
         case .adb(_, let path):
             return path
         case .ios(_, _, let path):
+            return path
+        case .wifi(_, _, _, let path):
             return path
         }
     }
@@ -192,6 +198,9 @@ public struct StorageEndpoint: Identifiable, Hashable, Sendable {
     public let adbSerial: String?
     public let iosUDID: String?
     public let iosAppBundleID: String?
+    public let wifiPeerID: String?
+    public let wifiBaseURL: String?
+    public let wifiToken: String?
 
     public init(
         id: String,
@@ -211,7 +220,10 @@ public struct StorageEndpoint: Identifiable, Hashable, Sendable {
         mtpStorageID: UInt32? = nil,
         adbSerial: String? = nil,
         iosUDID: String? = nil,
-        iosAppBundleID: String? = nil
+        iosAppBundleID: String? = nil,
+        wifiPeerID: String? = nil,
+        wifiBaseURL: String? = nil,
+        wifiToken: String? = nil
     ) {
         self.id = id
         self.platform = platform
@@ -231,6 +243,9 @@ public struct StorageEndpoint: Identifiable, Hashable, Sendable {
         self.adbSerial = adbSerial
         self.iosUDID = iosUDID
         self.iosAppBundleID = iosAppBundleID
+        self.wifiPeerID = wifiPeerID
+        self.wifiBaseURL = wifiBaseURL
+        self.wifiToken = wifiToken
     }
 
     public var usedBytes: Int64 {
@@ -330,7 +345,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Unified browser item supporting Mac, Pendrives, Android MTP, Android ADB, and iOS.
+/// Unified browser item supporting Mac, Pendrives, Android MTP, Android ADB, iOS, and Wi-Fi/LAN.
 public struct BrowserEntry: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
@@ -342,6 +357,7 @@ public struct BrowserEntry: Identifiable, Hashable, Sendable {
     public let location: RemoteLocation
     public let mtpObjectID: UInt32?
     public let remotePath: String?
+    public let relativeSearchPath: String?
 
     public init(
         id: String,
@@ -353,7 +369,8 @@ public struct BrowserEntry: Identifiable, Hashable, Sendable {
         isHidden: Bool = false,
         location: RemoteLocation,
         mtpObjectID: UInt32? = nil,
-        remotePath: String? = nil
+        remotePath: String? = nil,
+        relativeSearchPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -365,6 +382,7 @@ public struct BrowserEntry: Identifiable, Hashable, Sendable {
         self.location = location
         self.mtpObjectID = mtpObjectID
         self.remotePath = remotePath
+        self.relativeSearchPath = relativeSearchPath
     }
 
     public init(fileItem: FileItem) {
@@ -378,6 +396,7 @@ public struct BrowserEntry: Identifiable, Hashable, Sendable {
         self.location = .local(fileItem.url)
         self.mtpObjectID = nil
         self.remotePath = nil
+        self.relativeSearchPath = nil
     }
 
     public var localURL: URL? {
@@ -423,6 +442,7 @@ public enum TransferDirection: Equatable, Sendable {
 public enum TransferMode: String, Sendable {
     case copy = "Copy"
     case move = "Move"
+    case sync = "Sync"
 }
 
 public enum ConflictPolicy: String, CaseIterable, Sendable {
@@ -532,6 +552,9 @@ public struct TransferJob: Identifiable, Sendable {
     public var totalFiles: Int
     public var filesCompleted: Int
     public var filesSkipped: Int
+    public var filesVerified: Int
+    public var verifySHA256: Bool
+    public var lastVerifiedSHA256: String?
     public var currentFileName: String
     public var speedBytesPerSecond: Double
     public var estimatedSecondsRemaining: Double?
@@ -552,6 +575,9 @@ public struct TransferJob: Identifiable, Sendable {
         totalFiles: Int = 0,
         filesCompleted: Int = 0,
         filesSkipped: Int = 0,
+        filesVerified: Int = 0,
+        verifySHA256: Bool = false,
+        lastVerifiedSHA256: String? = nil,
         currentFileName: String = "",
         speedBytesPerSecond: Double = 0,
         estimatedSecondsRemaining: Double? = nil,
@@ -571,6 +597,9 @@ public struct TransferJob: Identifiable, Sendable {
         self.totalFiles = totalFiles
         self.filesCompleted = filesCompleted
         self.filesSkipped = filesSkipped
+        self.filesVerified = filesVerified
+        self.verifySHA256 = verifySHA256
+        self.lastVerifiedSHA256 = lastVerifiedSHA256
         self.currentFileName = currentFileName
         self.speedBytesPerSecond = speedBytesPerSecond
         self.estimatedSecondsRemaining = estimatedSecondsRemaining

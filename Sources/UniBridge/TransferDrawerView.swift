@@ -141,6 +141,14 @@ private struct TransferJobRow: View {
     @StateObject private var hoverState = UIStateBox(false)
     private var isHovered: Bool { hoverState.value }
 
+    private var modeBadgeColor: Color {
+        switch job.mode {
+        case .copy: return .blue
+        case .move: return .orange
+        case .sync: return .purple
+        }
+    }
+
     private var accentColor: Color {
         switch job.status {
         case .completed: return .green
@@ -165,9 +173,20 @@ private struct TransferJobRow: View {
                     .font(.caption2.weight(.bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(job.mode == .move ? Color.orange.opacity(0.18) : Color.blue.opacity(0.14))
-                    .foregroundStyle(job.mode == .move ? Color.orange : Color.blue)
+                    .background(modeBadgeColor.opacity(0.18))
+                    .foregroundStyle(modeBadgeColor)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                if job.verifySHA256 && (job.filesVerified > 0 || job.status == .completed) {
+                    Label("SHA-256", systemImage: "checkmark.shield.fill")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16))
+                        .foregroundStyle(.green)
+                        .clipShape(Capsule())
+                        .help(job.lastVerifiedSHA256.map { "Verified SHA-256: \($0)" } ?? "Verified with SHA-256")
+                }
 
                 Text(job.direction.label)
                     .font(.caption)

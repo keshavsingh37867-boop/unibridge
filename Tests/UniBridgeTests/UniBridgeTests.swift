@@ -1,5 +1,7 @@
+import AppKit
 import CryptoKit
 import Foundation
+import PDFKit
 import UniBridgeCore
 import Testing
 
@@ -538,5 +540,437 @@ struct UniBridgeTests {
 
         cache.clearCache()
         #expect(!FileManager.default.fileExists(atPath: cacheDir.path))
+    }
+
+    @Test("SHA-256 verification checks integrity during TransferEngine copy and detects mismatches")
+    func sha256VerificationAndChecksumService() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let srcDir = root.appendingPathComponent("src", isDirectory: true)
+        let dstDir = root.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+
+        let payload = Data((0..<(256 * 1024)).map { UInt8(($0 * 13) & 0xFF) })
+        let srcFile = srcDir.appendingPathComponent("verified.bin")
+        try payload.write(to: srcFile)
+        let expectedSHA = ChecksumService.sha256Hex(of: payload)
+
+        let streamedSHA = try await ChecksumService.sha256Hex(ofLocalURL: srcFile)
+        #expect(streamedSHA == expectedSHA)
+        let okCheck = try await ChecksumService.verifyLocalFile(at: srcFile, expectedSHA256: expectedSHA)
+        #expect(okCheck.matches)
+        let badCheck = try await ChecksumService.verifyLocalFile(at: srcFile, expectedSHA256: String(repeating: "0", count: 64))
+        #expect(!badCheck.matches)
+
+        actor SnapRecorder {
+            var last: TransferProgressSnapshot?
+            func record(_ s: TransferProgressSnapshot) { last = s }
+            func getLast() -> TransferProgressSnapshot? { last }
+        }
+        let recorder = SnapRecorder()
+
+        let engine = TransferEngine(chunkSize: 65_536)
+        let outcome = try await engine.execute(
+            sources: [srcFile],
+            destinationDirectory: dstDir,
+            mode: .copy,
+            conflictPolicy: .replace,
+            verifySHA256: true,
+            control: TransferControl(),
+            onProgress: { snap in await recorder.record(snap) },
+            onConflict: { _ in (.replace, false) }
+        )
+
+        #expect(outcome.filesCompleted == 1)
+        let lastSnap = await recorder.getLast()
+        #expect(lastSnap?.filesVerified == 1)
+        #expect(lastSnap?.lastVerifiedSHA256 == expectedSHA)
+    }
+
+    @Test("QRCodeGenerator encodes and decodes pairing URLs and LANPairingHelper parses links")
+    func qrCodeAndPairingHelperRoundTrip() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let urlStr = "http://192.168.1.45:8420/?token=482910-ab12"
+        let pngData = try #require(QRCodeGenerator.generatePNGData(for: urlStr, size: 360))
+        #expect(pngData.count > 200)
+
+        let imgURL = root.appendingPathComponent("pair_qr.png")
+        try pngData.write(to: imgURL)
+        let decoded = try #require(QRCodeGenerator.decodeQRString(fromImageURL: imgURL))
+        #expect(decoded == urlStr)
+
+        let parsedHTTP = try #require(LANPairingHelper.parsePairingString(urlStr))
+        #expect(parsedHTTP.baseURL == "http://192.168.1.45:8420")
+        #expect(parsedHTTP.token == "482910-ab12")
+
+        let parsedCustom = try #require(LANPairingHelper.parsePairingString("unibridge://pair?host=10.0.0.8&port=9000&token=999111-zz00"))
+        #expect(parsedCustom.baseURL == "http://10.0.0.8:9000")
+        #expect(parsedCustom.token == "999111-zz00")
+    }
+
+    @Test("WiFiLANServer and WiFiLANClient perform auth, SHA-256 verified transfer, thumbnails, and deep search")
+    @MainActor
+    func wifiLANServerClientEndToEnd() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sharedDir = root.appendingPathComponent("shared", isDirectory: true)
+        let localDir = root.appendingPathComponent("local", isDirectory: true)
+        let nestedDir = sharedDir.appendingPathComponent("Albums/Summer", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+
+        // Create a real PNG image inside shared/Albums/Summer for thumbnail + search tests
+        let imgURL = nestedDir.appendingPathComponent("sunset_banner.png")
+        try createSamplePNG(at: imgURL, width: 120, height: 80)
+
+        let uploadSrc = localDir.appendingPathComponent("notes_v3.bin")
+        let uploadPayload = Data((0..<(128 * 1024)).map { UInt8($0 & 0xFF) })
+        try uploadPayload.write(to: uploadSrc)
+        let expectedUploadSHA = ChecksumService.sha256Hex(of: uploadPayload)
+
+        let server = WiFiLANServer(sharedRootURL: sharedDir, peerID: "test-mac-peer")
+        let port = try await server.start(preferredPort: 0, advertiseBonjour: false)
+        defer { server.stop() }
+        #expect(port > 0)
+
+        let baseURL = "http://127.0.0.1:\(port)"
+        let token = server.pairingToken
+        let client = WiFiLANClient()
+
+        // 1. Unauthorized token must fail
+        await #expect(throws: WiFiLANError.self) {
+            _ = try await client.fetchInfo(baseURL: baseURL, token: "wrong-token")
+        }
+
+        // 2. Authorized info & listing
+        let info = try await client.fetchInfo(baseURL: baseURL, token: token)
+        #expect(info.peerId == "test-mac-peer")
+        #expect(info.sharedRootName == "shared")
+
+        let rootEntries = try await client.listDirectory(
+            peerID: info.peerId,
+            baseURL: baseURL,
+            token: token,
+            path: "/",
+            showHidden: false,
+            sortBy: .name,
+            ascending: true
+        )
+        #expect(rootEntries.map(\.name) == ["Albums"])
+
+        // 3. Upload with invalid expected SHA-256 fails cleanly with checksumMismatch
+        await #expect(throws: WiFiLANError.self) {
+            _ = try await client.uploadFile(
+                baseURL: baseURL,
+                token: token,
+                fromLocalURL: uploadSrc,
+                remotePath: "/bad_upload.bin",
+                fileSize: Int64(uploadPayload.count),
+                expectedSHA256: String(repeating: "f", count: 64),
+                control: TransferControl(),
+                onProgress: { _ in }
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: sharedDir.appendingPathComponent("bad_upload.bin").path))
+
+        // 4. UnifiedTransferService transfer local -> WiFi with SHA-256 verify
+        let unified = UnifiedTransferService(
+            mtpService: AndroidMTPService(),
+            adbService: AndroidADBService(),
+            iosService: IOSDeviceService(),
+            wifiClient: client
+        )
+        let localEp = StorageEndpoint.macHome()
+        let wifiEp = PairedLANPeer(
+            id: info.peerId,
+            name: info.deviceName,
+            baseURL: baseURL,
+            token: token
+        ).toStorageEndpoint()
+
+        let uploadEntry = BrowserEntry(fileItem: FileItem(
+            url: uploadSrc,
+            name: "notes_v3.bin",
+            isDirectory: false,
+            size: Int64(uploadPayload.count),
+            modifiedDate: Date()
+        ))
+
+        let txOutcome = try await unified.execute(
+            entries: [uploadEntry],
+            from: localEp,
+            sourceParent: .local(localDir),
+            to: wifiEp,
+            destinationDirectory: wifiEp.rootLocation,
+            mode: .copy,
+            conflictPolicy: .replace,
+            verifySHA256: true,
+            control: TransferControl(),
+            onProgress: { _ in },
+            onConflict: { _ in (.replace, false) }
+        )
+        #expect(txOutcome.filesCompleted == 1)
+
+        let remoteSHA = try await client.fetchRemoteSHA256(
+            peerID: info.peerId,
+            baseURL: baseURL,
+            token: token,
+            remotePath: "/notes_v3.bin"
+        )
+        #expect(remoteSHA == expectedUploadSHA)
+
+        // 5. Remote thumbnail fetch over Wi-Fi + ThumbnailService cache
+        let searchHits = try await client.deepSearch(
+            peerID: info.peerId,
+            baseURL: baseURL,
+            token: token,
+            rootPath: "/",
+            query: "sunset",
+            showHidden: false
+        )
+        #expect(searchHits.count == 1)
+        #expect(searchHits[0].relativeSearchPath == "Albums/Summer/sunset_banner.png")
+
+        let thumbCache = ThumbnailService(
+            previewCache: PreviewCacheService(transferService: unified, cacheDirectory: root.appendingPathComponent("pcache")),
+            mtpService: AndroidMTPService(),
+            cacheDirectory: root.appendingPathComponent("tcache")
+        )
+        let remoteThumb = await thumbCache.thumbnail(for: searchHits[0], maxPixelSize: 128)
+        #expect(remoteThumb != nil)
+
+        // 6. Download over Wi-Fi preserves exact bytes
+        let downloadedCopy = localDir.appendingPathComponent("downloaded_notes.bin")
+        try await client.downloadFile(
+            baseURL: baseURL,
+            token: token,
+            remotePath: "/notes_v3.bin",
+            toLocalURL: downloadedCopy,
+            expectedSize: Int64(uploadPayload.count),
+            control: TransferControl(),
+            onProgress: { _ in }
+        )
+        #expect(try sha256(of: downloadedCopy) == expectedUploadSHA)
+    }
+
+    @Test("Smart incremental folder sync handles incremental, mirror delete, two-way merge, and SHA-256 skip")
+    func smartIncrementalFolderSyncModes() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let leftDir = root.appendingPathComponent("left", isDirectory: true)
+        let rightDir = root.appendingPathComponent("right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+
+        // Identical file on both sides (should be skipped)
+        let sharedTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let leftSame = leftDir.appendingPathComponent("same.txt")
+        let rightSame = rightDir.appendingPathComponent("same.txt")
+        try Data("IDENTICAL".utf8).write(to: leftSame)
+        try Data("IDENTICAL".utf8).write(to: rightSame)
+        try FileManager.default.setAttributes([.modificationDate: sharedTime], ofItemAtPath: leftSame.path)
+        try FileManager.default.setAttributes([.modificationDate: sharedTime], ofItemAtPath: rightSame.path)
+
+        // New file only on left
+        let leftNew = leftDir.appendingPathComponent("Sub/new_from_left.txt")
+        try Data("NEW_LEFT".utf8).write(to: leftNew)
+
+        // Updated file on left (newer)
+        let leftUpdated = leftDir.appendingPathComponent("doc.txt")
+        let rightOld = rightDir.appendingPathComponent("doc.txt")
+        try Data("OLD_DOC".utf8).write(to: rightOld)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: rightOld.path)
+        try Data("UPDATED_DOC_V2".utf8).write(to: leftUpdated)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_005_000)], ofItemAtPath: leftUpdated.path)
+
+        // Extra file only on right
+        let rightOnly = rightDir.appendingPathComponent("only_right.txt")
+        try Data("FROM_RIGHT".utf8).write(to: rightOnly)
+
+        let unified = UnifiedTransferService(
+            mtpService: AndroidMTPService(),
+            adbService: AndroidADBService(),
+            iosService: IOSDeviceService()
+        )
+        let syncService = FolderSyncService(transferService: unified)
+        let leftEp = StorageEndpoint.macHome()
+        let rightEp = StorageEndpoint(
+            id: "test::right",
+            platform: .pendrive,
+            name: "Right",
+            subtitle: "Test",
+            detailBadge: "exFAT",
+            rootLocation: .local(rightDir)
+        )
+
+        // 1. Two-way merge sync
+        let twoWayPlan = try await syncService.analyzeSync(
+            sourceEndpoint: leftEp,
+            sourceRoot: .local(leftDir),
+            targetEndpoint: rightEp,
+            targetRoot: .local(rightDir),
+            mode: .twoWayMerge,
+            comparisonMethod: .sizeAndTimestamp
+        )
+        #expect(twoWayPlan.unchangedCount == 1)
+        #expect(twoWayPlan.copyCount == 2) // new_from_left + only_right
+        #expect(twoWayPlan.updateCount == 1) // doc.txt
+
+        let twoWayReport = try await syncService.executeSync(plan: twoWayPlan, verifySHA256: true) { _ in }
+        #expect(twoWayReport.filesCopied == 2)
+        #expect(twoWayReport.filesUpdated == 1)
+        #expect(twoWayReport.filesSkippedUnchanged == 1)
+        #expect(twoWayReport.filesVerifiedSHA256 == 3)
+        #expect(try String(contentsOf: leftDir.appendingPathComponent("only_right.txt"), encoding: .utf8) == "FROM_RIGHT")
+        #expect(try String(contentsOf: rightDir.appendingPathComponent("Sub/new_from_left.txt"), encoding: .utf8) == "NEW_LEFT")
+        #expect(try String(contentsOf: rightDir.appendingPathComponent("doc.txt"), encoding: .utf8) == "UPDATED_DOC_V2")
+
+        // 2. Mirror sync with deleteExtraneousOnMirror removes target-only file
+        let mirrorExtra = rightDir.appendingPathComponent("stale_extra.txt")
+        try Data("DELETE_ME".utf8).write(to: mirrorExtra)
+
+        let mirrorPlan = try await syncService.analyzeSync(
+            sourceEndpoint: leftEp,
+            sourceRoot: .local(leftDir),
+            targetEndpoint: rightEp,
+            targetRoot: .local(rightDir),
+            mode: .oneWayMirror,
+            comparisonMethod: .sha256Checksum,
+            deleteExtraneousOnMirror: true
+        )
+        #expect(mirrorPlan.deleteCount == 1)
+        #expect(mirrorPlan.unchangedCount == 4)
+
+        let mirrorReport = try await syncService.executeSync(plan: mirrorPlan, verifySHA256: true) { _ in }
+        #expect(mirrorReport.filesDeleted == 1)
+        #expect(!FileManager.default.fileExists(atPath: mirrorExtra.path))
+    }
+
+    @Test("DeepSearchService searches recursively, filters hidden files, and resolves parent folder")
+    func deepSearchRecursiveAndParentResolution() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("Projects/2026/Trips", isDirectory: true)
+        let hiddenDir = root.appendingPathComponent(".secret", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+
+        let matchFile = dirA.appendingPathComponent("mountain_trip_guide.md")
+        let hiddenMatch = hiddenDir.appendingPathComponent("mountain_hidden.txt")
+        try Data("hike".utf8).write(to: matchFile)
+        try Data("hidden".utf8).write(to: hiddenMatch)
+
+        let unified = UnifiedTransferService(
+            mtpService: AndroidMTPService(),
+            adbService: AndroidADBService(),
+            iosService: IOSDeviceService()
+        )
+        let searchService = DeepSearchService(transferService: unified)
+
+        let visibleHits = try await searchService.search(at: .local(root), query: "mountain", showHidden: false)
+        #expect(visibleHits.count == 1)
+        #expect(visibleHits[0].relativeSearchPath == "Projects/2026/Trips/mountain_trip_guide.md")
+        #expect(DeepSearchService.parentFolderLocation(for: visibleHits[0]).localURL?.resolvingSymlinksInPath().standardizedFileURL == dirA.resolvingSymlinksInPath().standardizedFileURL)
+
+        let allHits = try await searchService.search(at: .local(root), query: "mountain", showHidden: true)
+        #expect(allHits.count == 2)
+
+        // ADB deep search output parsing
+        let adbSample = """
+        F|2048|1730000100|/sdcard/DCIM/Camera/sunset_1.jpg
+        D|0|1730000200|/sdcard/Pictures/Sunset
+        F|128|1730000300|/sdcard/.hidden/sunset_tmp.jpg
+        """
+        let adbParsed = try AndroidADBService.parseDeepSearchOutput(
+            serial: "SER9",
+            rootPath: "/sdcard",
+            output: adbSample,
+            showHidden: false
+        )
+        #expect(adbParsed.count == 2)
+        #expect(adbParsed[0].relativeSearchPath == "DCIM/Camera/sunset_1.jpg")
+        #expect(DeepSearchService.parentFolderLocation(for: adbParsed[0]) == .adb(serial: "SER9", path: "/sdcard/DCIM/Camera"))
+    }
+
+    @Test("ThumbnailService generates local image and PDF thumbnails with caching")
+    func thumbnailServiceLocalImageAndPDF() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let imgURL = root.appendingPathComponent("card.png")
+        try createSamplePNG(at: imgURL, width: 300, height: 200)
+
+        let pdfURL = root.appendingPathComponent("sheet.pdf")
+        try createSamplePDF(at: pdfURL)
+
+        let unified = UnifiedTransferService(
+            mtpService: AndroidMTPService(),
+            adbService: AndroidADBService(),
+            iosService: IOSDeviceService()
+        )
+        let thumbCacheDir = root.appendingPathComponent("thumbs", isDirectory: true)
+        let thumbService = ThumbnailService(
+            previewCache: PreviewCacheService(transferService: unified, cacheDirectory: root.appendingPathComponent("pc")),
+            mtpService: AndroidMTPService(),
+            cacheDirectory: thumbCacheDir
+        )
+
+        let imgEntry = BrowserEntry(fileItem: FileItem(url: imgURL, name: "card.png", isDirectory: false, size: 100, modifiedDate: Date()))
+        let imgThumb = await thumbService.thumbnail(for: imgEntry, maxPixelSize: 120)
+        #expect(imgThumb != nil)
+
+        let pdfEntry = BrowserEntry(fileItem: FileItem(url: pdfURL, name: "sheet.pdf", isDirectory: false, size: 100, modifiedDate: Date()))
+        let pdfThumb = await thumbService.thumbnail(for: pdfEntry, maxPixelSize: 120)
+        #expect(pdfThumb != nil)
+
+        let cachedFiles = try FileManager.default.contentsOfDirectory(atPath: thumbCacheDir.path)
+        #expect(cachedFiles.count == 2)
+    }
+
+    private func createSamplePNG(at url: URL, width: Int, height: Int) throws {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "TestPNG", code: 1)
+        }
+        rep.size = NSSize(width: width, height: height)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: url)
+    }
+
+    private func createSamplePDF(at url: URL) throws {
+        let doc = PDFDocument()
+        let img = NSImage(size: NSSize(width: 200, height: 260))
+        img.lockFocus()
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 200, height: 260).fill()
+        NSColor.systemTeal.setFill()
+        NSRect(x: 20, y: 180, width: 160, height: 40).fill()
+        img.unlockFocus()
+        if let page = PDFPage(image: img) {
+            doc.insert(page, at: 0)
+        }
+        doc.write(to: url)
     }
 }

@@ -438,6 +438,32 @@ public final class AndroidMTPService: @unchecked Sendable {
         }
     }
 
+    public func fetchThumbnailData(
+        busLocation: UInt32,
+        devNum: UInt8,
+        objectID: UInt32
+    ) async -> Data? {
+        if isTransferring {
+            return nil
+        }
+        return await runOnQueue {
+            guard !self.isTransferring else { return nil }
+            guard let (handle, _) = try? self.ensureOpenLocked(bus: busLocation, dev: devNum) else {
+                return nil
+            }
+            var dataPtr: UnsafeMutablePointer<UInt8>?
+            var size: UInt32 = 0
+            let rc = pt_mtp_get_thumbnail(handle, objectID, &dataPtr, &size)
+            defer {
+                if let dataPtr { pt_free_bytes(dataPtr) }
+            }
+            guard rc == 0, let dataPtr, size > 0 else {
+                return nil
+            }
+            return Data(bytes: dataPtr, count: Int(size))
+        }
+    }
+
     // MARK: - Private Serialized Helpers
 
     private func closeSessionLocked(key: String) {

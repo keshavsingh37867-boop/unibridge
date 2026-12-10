@@ -9,15 +9,23 @@ public sealed class UnifiedTransferService
     private readonly WindowsMTPService _mtpService;
     private readonly AndroidADBService _adbService;
     private readonly WindowsIOSService _iosService;
+    private readonly WiFiLANClient _wifiClient;
+
+    public WindowsMTPService MtpService => _mtpService;
+    public AndroidADBService AdbService => _adbService;
+    public WindowsIOSService IosService => _iosService;
+    public WiFiLANClient WifiClient => _wifiClient;
 
     public UnifiedTransferService(
         WindowsMTPService mtpService,
         AndroidADBService adbService,
-        WindowsIOSService iosService)
+        WindowsIOSService iosService,
+        WiFiLANClient? wifiClient = null)
     {
         _mtpService = mtpService;
         _adbService = adbService;
         _iosService = iosService;
+        _wifiClient = wifiClient ?? new WiFiLANClient();
     }
 
     public Task<List<BrowserEntry>> ListEntriesAsync(
@@ -37,6 +45,8 @@ public sealed class UnifiedTransferService
                 _adbService.ListDirectoryAsync(location.DeviceId, location.Path, showHidden, sortBy, ascending, ct),
             EndpointPlatform.IOSMedia or EndpointPlatform.IOSApp =>
                 _iosService.ListDirectoryAsync(location.DeviceId, location.AppBundleId, location.Path, showHidden, sortBy, ascending, ct),
+            EndpointPlatform.WiFiLAN when !string.IsNullOrWhiteSpace(location.BaseUrl) =>
+                _wifiClient.ListDirectoryAsync(location.BaseUrl, location.Token ?? string.Empty, location.DeviceId, location.Path, showHidden, sortBy, ascending, ct),
             _ => Task.FromResult(new List<BrowserEntry>())
         };
     }
@@ -68,6 +78,10 @@ public sealed class UnifiedTransferService
                 else
                     await _iosService.CreateDirectoryAsync(parent.DeviceId, parent.AppBundleId, JoinUnixPath(parent.Path, trimmed), ct).ConfigureAwait(false);
                 break;
+            case EndpointPlatform.WiFiLAN:
+                if (!string.IsNullOrWhiteSpace(parent.BaseUrl))
+                    await _wifiClient.CreateDirectoryAsync(parent.BaseUrl, parent.Token ?? string.Empty, parent.Path, trimmed, ct).ConfigureAwait(false);
+                break;
         }
     }
 
@@ -98,6 +112,10 @@ public sealed class UnifiedTransferService
                 else
                     await _iosService.RenameAsync(parent.DeviceId, parent.AppBundleId, entry.Location.Path, JoinUnixPath(parent.Path, trimmed), ct).ConfigureAwait(false);
                 break;
+            case EndpointPlatform.WiFiLAN:
+                if (!string.IsNullOrWhiteSpace(entry.Location.BaseUrl))
+                    await _wifiClient.RenameAsync(entry.Location.BaseUrl, entry.Location.Token ?? string.Empty, entry.Location.Path, trimmed, ct).ConfigureAwait(false);
+                break;
         }
     }
 
@@ -124,6 +142,10 @@ public sealed class UnifiedTransferService
                     else
                         await _iosService.DeleteAsync(parent.DeviceId, parent.AppBundleId, entry.Location.Path, ct).ConfigureAwait(false);
                     break;
+                case EndpointPlatform.WiFiLAN:
+                    if (!string.IsNullOrWhiteSpace(entry.Location.BaseUrl))
+                        await _wifiClient.DeleteAsync(entry.Location.BaseUrl, entry.Location.Token ?? string.Empty, entry.Location.Path, entry.IsDirectory, ct).ConfigureAwait(false);
+                    break;
             }
         }
     }
@@ -138,7 +160,8 @@ public sealed class UnifiedTransferService
         ConflictPolicy conflictPolicy,
         TransferControl control,
         Func<TransferProgressSnapshot, Task> onProgress,
-        Func<ConflictPrompt, Task<ConflictDecision>> onConflict)
+        Func<ConflictPrompt, Task<ConflictDecision>> onConflict,
+        bool verifySha256 = false)
     {
         if (entries.Count == 0) throw new TransferException("No items selected.");
         if (destinationEndpoint.isReadOnlyFlag()) throw new TransferException($"'{destinationEndpoint.Name}' is read-only.");
@@ -158,7 +181,8 @@ public sealed class UnifiedTransferService
                 destinationEndpoint.Drive?.FileSystemName,
                 control,
                 onProgress,
-                onConflict).ConfigureAwait(false);
+                onConflict,
+                verifySha256).ConfigureAwait(false);
         }
 
         var plan = await ExpandPlanAsync(entries, control.Token).ConfigureAwait(false);
@@ -172,6 +196,8 @@ public sealed class UnifiedTransferService
         long bytesCompletedBeforeFile = 0;
         int filesCompleted = 0;
         int filesSkipped = 0;
+        int filesVerified = 0;
+        string? lastVerifiedSha = null;
         double emaSpeed = 0;
         var sampleWatch = Stopwatch.StartNew();
         long lastSampleBytes = 0;
@@ -276,12 +302,17 @@ public sealed class UnifiedTransferService
                     }
                 }
 
-                await TransferSingleAsync(file, targetName, destFolder, stagingRoot, control, ReportProgress).ConfigureAwait(false);
+                var verifiedSha = await TransferSingleAsync(file, targetName, destFolder, stagingRoot, control, verifySha256, ReportProgress).ConfigureAwait(false);
                 bytesCompletedBeforeFile += file.Size;
                 filesCompleted++;
+                if (verifySha256 && !string.IsNullOrEmpty(verifiedSha))
+                {
+                    filesVerified++;
+                    lastVerifiedSha = verifiedSha;
+                }
                 movedSources.Add(file);
 
-                await onProgress(MakeSnapshot(totalBytes, bytesCompletedBeforeFile, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed)).ConfigureAwait(false);
+                await onProgress(MakeSnapshot(totalBytes, bytesCompletedBeforeFile, plan.Files.Count, filesCompleted, filesSkipped, file.Name, emaSpeed, filesVerified, lastVerifiedSha)).ConfigureAwait(false);
             }
 
             if (mode == TransferMode.Move)
@@ -335,6 +366,12 @@ public sealed class UnifiedTransferService
             await WalkAsync(e, [], e.Id).ConfigureAwait(false);
         }
         return (dirs, files);
+    }
+
+    public Task<RemoteLocation> EnsureSubdirectoryAsync(RemoteLocation parent, string folderName, CancellationToken ct = default)
+    {
+        var cache = new Dictionary<string, RemoteLocation>(StringComparer.OrdinalIgnoreCase) { [""] = parent };
+        return EnsureRemoteDirectoryAsync([folderName], parent, cache, ct);
     }
 
     private async Task<RemoteLocation> EnsureRemoteDirectoryAsync(
@@ -407,20 +444,26 @@ public sealed class UnifiedTransferService
         }
     }
 
-    private async Task TransferSingleAsync(
+    private async Task<string?> TransferSingleAsync(
         PlannedItem file,
         string targetName,
         RemoteLocation destFolder,
         string stagingRoot,
         TransferControl control,
+        bool verifySha256,
         Action<long> onProgress)
     {
         string localSourcePath;
         string? tempDownload = null;
+        string? expectedSha = null;
 
         if (file.OriginalEntry.Location.IsLocal)
         {
             localSourcePath = file.OriginalEntry.Location.Path;
+            if (verifySha256)
+            {
+                expectedSha = await ChecksumService.Sha256HexAsync(localSourcePath, control.Token).ConfigureAwait(false);
+            }
         }
         else if (destFolder.IsLocal)
         {
@@ -428,20 +471,47 @@ public sealed class UnifiedTransferService
             var partPath = Path.Combine(destFolder.Path, $".unibridge.{Guid.NewGuid():N}.part");
             try
             {
-                await DownloadRemoteAsync(file.OriginalEntry.Location, partPath, file.Size, control, onProgress).ConfigureAwait(false);
+                var actualSha = await DownloadRemoteAsync(file.OriginalEntry.Location, partPath, file.Size, control, verifySha256, onProgress).ConfigureAwait(false);
+                if (verifySha256)
+                {
+                    actualSha ??= await ChecksumService.Sha256HexAsync(partPath, control.Token).ConfigureAwait(false);
+                    if (file.OriginalEntry.Location.Platform == EndpointPlatform.WiFiLAN && !string.IsNullOrWhiteSpace(file.OriginalEntry.Location.BaseUrl))
+                    {
+                        var remoteSha = await _wifiClient.FetchRemoteSha256Async(
+                            file.OriginalEntry.Location.BaseUrl,
+                            file.OriginalEntry.Location.Token ?? string.Empty,
+                            file.OriginalEntry.Location.Path,
+                            control.Token).ConfigureAwait(false);
+                        if (!string.Equals(actualSha, remoteSha, StringComparison.OrdinalIgnoreCase))
+                            throw new TransferException($"SHA-256 verification failed for {targetName}. Expected {remoteSha}, got {actualSha}.");
+                    }
+                    else if (file.OriginalEntry.Location.Platform == EndpointPlatform.AndroidADB)
+                    {
+                        var remoteSha = await _adbService.ComputeRemoteSha256Async(
+                            file.OriginalEntry.Location.DeviceId,
+                            file.OriginalEntry.Location.Path,
+                            control.Token).ConfigureAwait(false);
+                        if (!string.Equals(actualSha, remoteSha, StringComparison.OrdinalIgnoreCase))
+                            throw new TransferException($"SHA-256 verification failed for {targetName}. Expected {remoteSha}, got {actualSha}.");
+                    }
+                }
                 File.Move(partPath, finalPath, overwrite: true);
+                return actualSha;
             }
             catch
             {
                 try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
                 throw;
             }
-            return;
         }
         else
         {
             tempDownload = Path.Combine(stagingRoot, $"{Guid.NewGuid():N}-{targetName}");
-            await DownloadRemoteAsync(file.OriginalEntry.Location, tempDownload, file.Size, control, b => onProgress(b / 2)).ConfigureAwait(false);
+            expectedSha = await DownloadRemoteAsync(file.OriginalEntry.Location, tempDownload, file.Size, control, verifySha256, b => onProgress(b / 2)).ConfigureAwait(false);
+            if (verifySha256 && string.IsNullOrEmpty(expectedSha))
+            {
+                expectedSha = await ChecksumService.Sha256HexAsync(tempDownload, control.Token).ConfigureAwait(false);
+            }
             localSourcePath = tempDownload;
         }
 
@@ -456,9 +526,24 @@ public sealed class UnifiedTransferService
             {
                 case EndpointPlatform.AndroidMTP:
                     await _mtpService.UploadFileAsync(destFolder.DeviceId, localSourcePath, targetLoc.Path, uploadSize, control, UploadProgress).ConfigureAwait(false);
+                    if (verifySha256 && expectedSha is not null)
+                    {
+                        var verifyFile = Path.Combine(stagingRoot, $"{Guid.NewGuid():N}-verify");
+                        await _mtpService.DownloadFileAsync(destFolder.DeviceId, targetLoc.Path, verifyFile, uploadSize, control, _ => { }).ConfigureAwait(false);
+                        var destSha = await ChecksumService.Sha256HexAsync(verifyFile, control.Token).ConfigureAwait(false);
+                        try { File.Delete(verifyFile); } catch { }
+                        if (!string.Equals(expectedSha, destSha, StringComparison.OrdinalIgnoreCase))
+                            throw new TransferException($"SHA-256 verification failed after MTP upload for {targetName}.");
+                    }
                     break;
                 case EndpointPlatform.AndroidADB:
                     await _adbService.PushFileAsync(destFolder.DeviceId, localSourcePath, targetLoc.Path, uploadSize, control, UploadProgress).ConfigureAwait(false);
+                    if (verifySha256 && expectedSha is not null)
+                    {
+                        var remoteSha = await _adbService.ComputeRemoteSha256Async(destFolder.DeviceId, targetLoc.Path, control.Token).ConfigureAwait(false);
+                        if (!string.Equals(expectedSha, remoteSha, StringComparison.OrdinalIgnoreCase))
+                            throw new TransferException($"SHA-256 verification failed after ADB push for {targetName}.");
+                    }
                     break;
                 case EndpointPlatform.IOSMedia:
                 case EndpointPlatform.IOSApp:
@@ -467,7 +552,23 @@ public sealed class UnifiedTransferService
                     else
                         await _iosService.UploadFileAsync(destFolder.DeviceId, destFolder.AppBundleId, localSourcePath, targetLoc.Path, uploadSize, control, UploadProgress).ConfigureAwait(false);
                     break;
+                case EndpointPlatform.WiFiLAN:
+                    if (string.IsNullOrWhiteSpace(destFolder.BaseUrl))
+                        throw new TransferException("Wi-Fi Peer URL is missing.");
+                    var upResp = await _wifiClient.UploadFileAsync(
+                        destFolder.BaseUrl,
+                        destFolder.Token ?? string.Empty,
+                        localSourcePath,
+                        targetLoc.Path,
+                        uploadSize,
+                        control,
+                        UploadProgress,
+                        verifySha256 ? expectedSha : null).ConfigureAwait(false);
+                    if (verifySha256 && expectedSha is not null && !string.Equals(expectedSha, upResp.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new TransferException($"SHA-256 verification failed on Wi-Fi Peer for {targetName}.");
+                    break;
             }
+            return expectedSha;
         }
         finally
         {
@@ -491,23 +592,47 @@ public sealed class UnifiedTransferService
             return;
         }
 
-        await DownloadRemoteAsync(entry.Location, localDestPath, entry.Size, control, onProgress).ConfigureAwait(false);
+        await DownloadRemoteAsync(entry.Location, localDestPath, entry.Size, control, false, onProgress).ConfigureAwait(false);
     }
 
-    private Task DownloadRemoteAsync(RemoteLocation source, string localDest, long expectedSize, TransferControl control, Action<long> onProgress)
+    private async Task<string?> DownloadRemoteAsync(
+        RemoteLocation source,
+        string localDest,
+        long expectedSize,
+        TransferControl control,
+        bool computeSha256,
+        Action<long> onProgress)
     {
-        return source.Platform switch
+        switch (source.Platform)
         {
-            EndpointPlatform.AndroidMTP =>
-                _mtpService.DownloadFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress),
-            EndpointPlatform.AndroidADB =>
-                _adbService.PullFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress),
-            EndpointPlatform.IOSMedia or EndpointPlatform.IOSApp when source.Path.StartsWith('\\') =>
-                _mtpService.DownloadFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress),
-            EndpointPlatform.IOSMedia or EndpointPlatform.IOSApp =>
-                _iosService.DownloadFileAsync(source.DeviceId, source.AppBundleId, source.Path, localDest, expectedSize, control, onProgress),
-            _ => throw new NotSupportedException($"Unsupported source platform: {source.Platform}")
-        };
+            case EndpointPlatform.AndroidMTP:
+                await _mtpService.DownloadFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress).ConfigureAwait(false);
+                return computeSha256 ? await ChecksumService.Sha256HexAsync(localDest, control.Token).ConfigureAwait(false) : null;
+            case EndpointPlatform.AndroidADB:
+                await _adbService.PullFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress).ConfigureAwait(false);
+                return computeSha256 ? await ChecksumService.Sha256HexAsync(localDest, control.Token).ConfigureAwait(false) : null;
+            case EndpointPlatform.IOSMedia:
+            case EndpointPlatform.IOSApp:
+                if (source.Path.StartsWith('\\'))
+                    await _mtpService.DownloadFileAsync(source.DeviceId, source.Path, localDest, expectedSize, control, onProgress).ConfigureAwait(false);
+                else
+                    await _iosService.DownloadFileAsync(source.DeviceId, source.AppBundleId, source.Path, localDest, expectedSize, control, onProgress).ConfigureAwait(false);
+                return computeSha256 ? await ChecksumService.Sha256HexAsync(localDest, control.Token).ConfigureAwait(false) : null;
+            case EndpointPlatform.WiFiLAN:
+                if (string.IsNullOrWhiteSpace(source.BaseUrl))
+                    throw new TransferException("Wi-Fi Peer URL is missing.");
+                var res = await _wifiClient.DownloadFileAsync(
+                    source.BaseUrl,
+                    source.Token ?? string.Empty,
+                    source.Path,
+                    control: control,
+                    localPath: localDest,
+                    onProgress: onProgress,
+                    computeSha256: computeSha256).ConfigureAwait(false);
+                return res.Sha256Hex;
+            default:
+                throw new NotSupportedException($"Unsupported source platform: {source.Platform}");
+        }
     }
 
     private static RemoteLocation AppendPath(RemoteLocation parent, string child)
@@ -530,7 +655,15 @@ public sealed class UnifiedTransferService
         parent == "/" ? $"/{child}" : $"{parent.TrimEnd('/')}/{child}";
 
     private static TransferProgressSnapshot MakeSnapshot(
-        long totalBytes, long transferred, int totalFiles, int completed, int skipped, string currentFile, double speed)
+        long totalBytes,
+        long transferred,
+        int totalFiles,
+        int completed,
+        int skipped,
+        string currentFile,
+        double speed,
+        int filesVerified = 0,
+        string? lastVerifiedSha256 = null)
     {
         var remaining = Math.Max(0, totalBytes - transferred);
         double? eta = remaining > 0 && speed > 1024 ? remaining / speed : null;
@@ -543,7 +676,9 @@ public sealed class UnifiedTransferService
             FilesSkipped = skipped,
             CurrentFileName = currentFile,
             SpeedBytesPerSecond = speed,
-            EstimatedSecondsRemaining = eta
+            EstimatedSecondsRemaining = eta,
+            FilesVerified = filesVerified,
+            LastVerifiedSha256 = lastVerifiedSha256
         };
     }
 }

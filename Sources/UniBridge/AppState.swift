@@ -131,6 +131,11 @@ public struct PaneModel {
     public var sortAscending: Bool = true
     public var viewMode: PaneViewMode = .list
     public var categoryFilter: EntryCategory = .all
+    public var isDeepSearchEnabled: Bool = false
+    public var isDeepSearching: Bool = false
+    public var deepSearchScannedFolders: Int = 0
+    public var deepSearchResults: [BrowserEntry]?
+    public var pendingRevealSelectionID: String?
     public var dropTargetFolderID: String?
     public var errorMessage: String?
     public var isLoading: Bool = false
@@ -147,12 +152,16 @@ public final class AppState: ObservableObject {
     public let deviceManager = DeviceManager()
     private let transferService: UnifiedTransferService
     public let previewCache: PreviewCacheService
+    public let thumbnailService: ThumbnailService
+    public let deepSearchService: DeepSearchService
+    public let folderSyncService: FolderSyncService
 
     @Published public var leftPane = PaneModel()
     @Published public var rightPane = PaneModel()
     @Published public var activePane: PaneSide = .left
 
     @Published public var showHiddenFiles: Bool = false
+    @Published public var verifySHA256: Bool = true
     @Published public var conflictPolicy: ConflictPolicy = .ask
     @Published public var jobs: [TransferJob] = []
     @Published public var activeConflict: ActiveConflictState?
@@ -164,6 +173,14 @@ public final class AppState: ObservableObject {
     @Published public var toast: ToastState?
     @Published public var isEjecting: Bool = false
     @Published public var showTransferQueue: Bool = true
+    @Published public var showWiFiPairingSheet: Bool = false
+    @Published public var showFolderSyncSheet: Bool = false
+    @Published public var availableLANInterfaces: [LANNetworkInterface] = LANPairingHelper.localIPv4Interfaces()
+    @Published public var selectedLANInterfaceIP: String = LANPairingHelper.localIPv4Interfaces().first?.address ?? "127.0.0.1"
+    @Published public var inspectorChecksumEntryID: String?
+    @Published public var inspectorChecksumValue: String?
+    @Published public var inspectorChecksumLoading: Bool = false
+    @Published public var inspectorChecksumError: String?
     @Published public var showInspector: Bool = false {
         didSet {
             if showInspector {
@@ -189,6 +206,8 @@ public final class AppState: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
     private var previewControl: TransferControl?
     private var previewTask: Task<Void, Never>?
+    private var checksumTask: Task<Void, Never>?
+    private var deepSearchTasks: [PaneSide: Task<Void, Never>] = [:]
 
     public init() {
         let transferService = UnifiedTransferService(
@@ -197,7 +216,11 @@ public final class AppState: ObservableObject {
             iosService: deviceManager.iosService
         )
         self.transferService = transferService
-        self.previewCache = PreviewCacheService(transferService: transferService)
+        let previewCache = PreviewCacheService(transferService: transferService)
+        self.previewCache = previewCache
+        self.thumbnailService = ThumbnailService(previewCache: previewCache, mtpService: deviceManager.mtpService)
+        self.deepSearchService = DeepSearchService(transferService: transferService)
+        self.folderSyncService = FolderSyncService(transferService: transferService)
 
         // Default Left Pane to Your Mac
         let macEndpoint = StorageEndpoint.macHome()
@@ -212,6 +235,20 @@ public final class AppState: ObservableObject {
                 self?.handleEndpointsUpdated(endpoints)
             }
             .store(in: &cancellables)
+
+        deviceManager.wifiServer.onRemoteUploadOrMutation = { [weak self] in
+            guard let self else { return }
+            self.refreshPane(.left)
+            self.refreshPane(.right)
+            if let latest = self.deviceManager.wifiServer.activityLog.first {
+                self.showToast(
+                    "Wi-Fi \(latest.action)",
+                    subtitle: latest.detail,
+                    icon: "wifi",
+                    style: .info
+                )
+            }
+        }
 
         deviceManager.start()
         refreshPane(.left)
@@ -260,6 +297,9 @@ public final class AppState: ObservableObject {
     public func filteredEntries(for side: PaneSide) -> [BrowserEntry] {
         let model = pane(side)
         let q = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.isDeepSearchEnabled && !q.isEmpty, let deepResults = model.deepSearchResults {
+            return deepResults.filter { model.categoryFilter.matches($0) }
+        }
         return model.entries.filter { entry in
             guard model.categoryFilter.matches(entry) else { return false }
             guard !q.isEmpty else { return true }
@@ -270,6 +310,9 @@ public final class AppState: ObservableObject {
     public func categoryCount(_ category: EntryCategory, in side: PaneSide) -> Int {
         let model = pane(side)
         let q = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.isDeepSearchEnabled && !q.isEmpty, let deepResults = model.deepSearchResults {
+            return deepResults.filter { category.matches($0) }.count
+        }
         return model.entries.filter { entry in
             guard category.matches(entry) else { return false }
             guard !q.isEmpty else { return true }
@@ -387,6 +430,8 @@ public final class AppState: ObservableObject {
             return path != rootPath && path != "/"
         case (.ios(_, _, let path), .ios(_, _, let rootPath)):
             return path != rootPath && path != "/"
+        case (.wifi(_, _, _, let path), _):
+            return path != "/"
         default:
             return false
         }
@@ -487,6 +532,8 @@ public final class AppState: ObservableObject {
             $0.currentLocation = endpoint.rootLocation
             $0.selection = []
             $0.searchText = ""
+            $0.deepSearchResults = nil
+            $0.isDeepSearching = false
             $0.categoryFilter = .all
             $0.dropTargetFolderID = nil
             $0.history = [endpoint.rootLocation]
@@ -494,6 +541,7 @@ public final class AppState: ObservableObject {
             $0.lastClickedID = nil
             $0.errorMessage = nil
         }
+        deepSearchTasks[side]?.cancel()
         refreshPane(side)
     }
 
@@ -585,6 +633,8 @@ public final class AppState: ObservableObject {
             $0.currentLocation = location
             $0.selection = []
             $0.lastClickedID = nil
+            $0.deepSearchResults = nil
+            $0.isDeepSearching = false
             if recordHistory {
                 if $0.historyIndex < $0.history.count - 1 {
                     $0.history.removeSubrange(($0.historyIndex + 1)...)
@@ -595,6 +645,7 @@ public final class AppState: ObservableObject {
                 }
             }
         }
+        deepSearchTasks[side]?.cancel()
         refreshPane(side)
     }
 
@@ -632,6 +683,9 @@ public final class AppState: ObservableObject {
         case .ios(let udid, let bundleID, let path):
             let parent = (path as NSString).deletingLastPathComponent
             navigate(side: side, to: .ios(udid: udid, appBundleID: bundleID, path: parent.isEmpty ? "/" : parent))
+        case .wifi(let peerID, let baseURL, let token, let path):
+            let parent = (path as NSString).deletingLastPathComponent
+            navigate(side: side, to: .wifi(peerID: peerID, baseURL: baseURL, token: token, path: parent.isEmpty ? "/" : parent))
         }
     }
 
@@ -678,7 +732,17 @@ public final class AppState: ObservableObject {
                         $0.entries = list
                         $0.errorMessage = nil
                         $0.isLoading = false
-                        $0.selection = $0.selection.intersection(validIDs)
+                        if let pendingID = $0.pendingRevealSelectionID, validIDs.contains(pendingID) {
+                            $0.selection = [pendingID]
+                            $0.lastClickedID = pendingID
+                            $0.pendingRevealSelectionID = nil
+                        } else {
+                            $0.selection = $0.selection.intersection(validIDs)
+                            $0.pendingRevealSelectionID = nil
+                        }
+                    }
+                    if self.pane(side).isDeepSearchEnabled && !self.pane(side).searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.triggerDeepSearch(in: side)
                     }
                 }
             } catch {
@@ -768,14 +832,23 @@ public final class AppState: ObservableObject {
     // MARK: - Remote & Local Content Preview
 
     public func syncInspectorPreview() {
+        let selectedNow = selectedEntries(for: activePane)
+        let currentSingleID = (selectedNow.count == 1) ? selectedNow.first?.id : nil
+        if inspectorChecksumEntryID != currentSingleID {
+            checksumTask?.cancel()
+            inspectorChecksumEntryID = currentSingleID
+            inspectorChecksumValue = nil
+            inspectorChecksumError = nil
+            inspectorChecksumLoading = false
+        }
+
         if let review = activeReview {
             loadPreviewContent(for: review.entry, forceDownload: false)
             return
         }
         guard showInspector else { return }
-        let selected = selectedEntries(for: activePane)
-        guard selected.count == 1,
-              let entry = selected.first,
+        guard selectedNow.count == 1,
+              let entry = selectedNow.first,
               !entry.isDirectory || entry.isPackage else {
             cancelActivePreviewLoad()
             previewEntryID = nil
@@ -1259,6 +1332,7 @@ public final class AppState: ObservableObject {
             : "\(entries[0].name) + \(entries.count - 1) more"
 
         let direction: TransferDirection = .bridge(from: sourceEp.name, to: destEp.name)
+        let verifyEnabled = verifySHA256
         let job = TransferJob(
             title: title,
             direction: direction,
@@ -1268,6 +1342,7 @@ public final class AppState: ObservableObject {
             driveName: destEp.name,
             status: .preparing,
             totalFiles: entries.count,
+            verifySHA256: verifyEnabled,
             currentFileName: entries.first?.name ?? ""
         )
 
@@ -1290,6 +1365,7 @@ public final class AppState: ObservableObject {
                     destinationDirectory: destDir,
                     mode: mode,
                     conflictPolicy: policy,
+                    verifySHA256: verifyEnabled,
                     control: control,
                     onProgress: { [weak self] snapshot in
                         await MainActor.run {
@@ -1305,7 +1381,7 @@ public final class AppState: ObservableObject {
                 await MainActor.run {
                     self.markJobCompleted(jobID: job.id, filesCompleted: outcome.filesCompleted, filesSkipped: outcome.filesSkipped)
                 }
-            } catch TransferError.cancelled, AndroidMTPError.cancelled, AndroidADBError.cancelled, IOSDeviceError.cancelled {
+            } catch TransferError.cancelled, AndroidMTPError.cancelled, AndroidADBError.cancelled, IOSDeviceError.cancelled, WiFiLANError.cancelled {
                 await MainActor.run {
                     self.markJobCancelled(jobID: job.id)
                 }
@@ -1362,6 +1438,10 @@ public final class AppState: ObservableObject {
         jobs[idx].totalFiles = snapshot.totalFiles
         jobs[idx].filesCompleted = snapshot.filesCompleted
         jobs[idx].filesSkipped = snapshot.filesSkipped
+        jobs[idx].filesVerified = snapshot.filesVerified
+        if let hash = snapshot.lastVerifiedSHA256 {
+            jobs[idx].lastVerifiedSHA256 = hash
+        }
         jobs[idx].currentFileName = snapshot.currentFileName
         jobs[idx].speedBytesPerSecond = snapshot.speedBytesPerSecond
         jobs[idx].estimatedSecondsRemaining = snapshot.estimatedSecondsRemaining
@@ -1369,10 +1449,15 @@ public final class AppState: ObservableObject {
 
     private func markJobCompleted(jobID: UUID, filesCompleted: Int, filesSkipped: Int) {
         var driveName = "destination"
+        var verifiedCount = 0
         if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
             driveName = jobs[idx].driveName
             jobs[idx].filesCompleted = filesCompleted
             jobs[idx].filesSkipped = filesSkipped
+            if jobs[idx].verifySHA256 {
+                jobs[idx].filesVerified = max(jobs[idx].filesVerified, filesCompleted)
+            }
+            verifiedCount = jobs[idx].filesVerified
             jobs[idx].bytesTransferred = jobs[idx].totalBytes
             jobs[idx].speedBytesPerSecond = 0
             jobs[idx].estimatedSecondsRemaining = 0
@@ -1390,10 +1475,11 @@ public final class AppState: ObservableObject {
                 style: .warning
             )
         } else {
+            let verifyNote = verifiedCount > 0 ? " (SHA-256 verified)" : ""
             showToast(
                 "Transfer Complete",
-                subtitle: "\(filesCompleted) file\(filesCompleted == 1 ? "" : "s") -> \(driveName)",
-                icon: "checkmark.circle.fill",
+                subtitle: "\(filesCompleted) file\(filesCompleted == 1 ? "" : "s") -> \(driveName)\(verifyNote)",
+                icon: verifiedCount > 0 ? "checkmark.shield.fill" : "checkmark.circle.fill",
                 style: .success
             )
         }
@@ -1434,6 +1520,279 @@ public final class AppState: ObservableObject {
 
     private func orderedSelection(in side: PaneSide) -> [BrowserEntry] {
         let model = pane(side)
-        return model.entries.filter { model.selection.contains($0.id) }
+        let visible = filteredEntries(for: side)
+        return visible.filter { model.selection.contains($0.id) }
+    }
+
+    // MARK: - v3.0 SHA-256 Checksum Inspector
+
+    public func computeInspectorSHA256(for entry: BrowserEntry) {
+        checksumTask?.cancel()
+        inspectorChecksumEntryID = entry.id
+        inspectorChecksumValue = nil
+        inspectorChecksumError = nil
+        inspectorChecksumLoading = true
+
+        let service = transferService
+        checksumTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let digest = try await ChecksumService.computeSHA256(for: entry, transferService: service)
+                await MainActor.run {
+                    guard self.inspectorChecksumEntryID == entry.id else { return }
+                    self.inspectorChecksumValue = digest
+                    self.inspectorChecksumLoading = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.inspectorChecksumEntryID == entry.id else { return }
+                    self.inspectorChecksumError = error.localizedDescription
+                    self.inspectorChecksumLoading = false
+                }
+            }
+        }
+    }
+
+    // MARK: - v3.0 Deep Search
+
+    public func toggleDeepSearch(in side: PaneSide) {
+        activePane = side
+        let nextState = !pane(side).isDeepSearchEnabled
+        updatePane(side) {
+            $0.isDeepSearchEnabled = nextState
+            if !nextState {
+                $0.deepSearchResults = nil
+                $0.isDeepSearching = false
+                $0.deepSearchScannedFolders = 0
+            }
+        }
+        if nextState {
+            triggerDeepSearch(in: side)
+        } else {
+            deepSearchTasks[side]?.cancel()
+        }
+    }
+
+    public func updateSearchText(_ text: String, in side: PaneSide) {
+        updatePane(side) { $0.searchText = text }
+        if pane(side).isDeepSearchEnabled {
+            triggerDeepSearch(in: side)
+        }
+    }
+
+    public func triggerDeepSearch(in side: PaneSide) {
+        deepSearchTasks[side]?.cancel()
+        let query = pane(side).searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pane(side).isDeepSearchEnabled,
+              !query.isEmpty,
+              let root = pane(side).currentLocation
+        else {
+            updatePane(side) {
+                $0.deepSearchResults = nil
+                $0.isDeepSearching = false
+                $0.deepSearchScannedFolders = 0
+            }
+            return
+        }
+
+        let showHidden = showHiddenFiles
+        let searchService = deepSearchService
+        updatePane(side) {
+            $0.isDeepSearching = true
+            $0.deepSearchScannedFolders = 0
+            $0.deepSearchResults = []
+        }
+
+        deepSearchTasks[side] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 240_000_000)
+            guard let self, !Task.isCancelled else { return }
+            do {
+                let results = try await searchService.search(
+                    at: root,
+                    query: query,
+                    showHidden: showHidden,
+                    maxResults: 350,
+                    onProgress: { prog in
+                        await MainActor.run {
+                            guard self.pane(side).currentLocation == root,
+                                  self.pane(side).searchText.trimmingCharacters(in: .whitespacesAndNewlines) == query
+                            else { return }
+                            self.updatePane(side) {
+                                $0.deepSearchScannedFolders = prog.scannedFolders
+                            }
+                        }
+                    },
+                    onPartialResults: { partial in
+                        await MainActor.run {
+                            guard self.pane(side).currentLocation == root,
+                                  self.pane(side).searchText.trimmingCharacters(in: .whitespacesAndNewlines) == query
+                            else { return }
+                            self.updatePane(side) {
+                                $0.deepSearchResults = partial
+                            }
+                        }
+                    }
+                )
+                await MainActor.run {
+                    guard self.pane(side).currentLocation == root,
+                          self.pane(side).searchText.trimmingCharacters(in: .whitespacesAndNewlines) == query
+                    else { return }
+                    self.updatePane(side) {
+                        $0.deepSearchResults = results
+                        $0.isDeepSearching = false
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.updatePane(side) { $0.isDeepSearching = false }
+                }
+            } catch {
+                await MainActor.run {
+                    self.updatePane(side) { $0.isDeepSearching = false }
+                    self.showToast("Deep Search Failed", subtitle: error.localizedDescription, icon: "exclamationmark.triangle.fill", style: .warning)
+                }
+            }
+        }
+    }
+
+    public func cancelDeepSearch(in side: PaneSide) {
+        deepSearchTasks[side]?.cancel()
+        updatePane(side) { $0.isDeepSearching = false }
+    }
+
+    public func revealInContainingFolder(_ entry: BrowserEntry, in side: PaneSide) {
+        let parentLoc = DeepSearchService.parentFolderLocation(for: entry)
+        updatePane(side) {
+            $0.isDeepSearchEnabled = false
+            $0.deepSearchResults = nil
+            $0.isDeepSearching = false
+            $0.searchText = ""
+            $0.pendingRevealSelectionID = entry.id
+        }
+        navigate(side: side, to: parentLoc, recordHistory: true)
+    }
+
+    // MARK: - v3.0 Wi-Fi / LAN & QR Pairing
+
+    public func refreshLANInterfaces() {
+        let list = LANPairingHelper.localIPv4Interfaces()
+        availableLANInterfaces = list
+        if !list.contains(where: { $0.address == selectedLANInterfaceIP }) {
+            selectedLANInterfaceIP = list.first?.address ?? "127.0.0.1"
+        }
+    }
+
+    public func toggleWiFiSharing() {
+        let server = deviceManager.wifiServer
+        if server.isRunning {
+            server.stop()
+            showToast("Wi-Fi Sharing Stopped", icon: "wifi.slash", style: .info)
+            return
+        }
+
+        refreshLANInterfaces()
+        Task {
+            do {
+                let boundPort = try await server.start()
+                showToast(
+                    "Wi-Fi Sharing Active",
+                    subtitle: "Scan QR or open http://\(selectedLANInterfaceIP):\(boundPort)",
+                    icon: "wifi",
+                    style: .success
+                )
+            } catch {
+                alertMessage = "Could not start Wi-Fi server: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func chooseWiFiSharedFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder to Share Over Wi-Fi"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = deviceManager.wifiServer.sharedRootURL
+        panel.prompt = "Share Folder"
+        if panel.runModal() == .OK, let url = panel.url {
+            deviceManager.wifiServer.updateSharedRoot(url)
+            showToast("Wi-Fi Shared Folder Updated", subtitle: url.lastPathComponent, icon: "folder.fill", style: .info)
+        }
+    }
+
+    public func pairWithLANPeer(urlString: String, manualToken: String? = nil) async throws -> PairedLANPeer {
+        let peer = try await deviceManager.wifiDiscovery.pairWithURLString(urlString, manualToken: manualToken)
+        await deviceManager.refreshNow()
+        showToast("LAN Peer Connected", subtitle: peer.name, icon: "wifi", style: .success)
+        return peer
+    }
+
+    public func removeLANPeer(_ peer: PairedLANPeer) {
+        deviceManager.wifiDiscovery.removePairedPeer(peer)
+        Task {
+            await deviceManager.refreshNow()
+        }
+    }
+
+    // MARK: - v3.0 Smart Incremental Folder Sync
+
+    public func enqueueFolderSync(plan: SyncPlan, verifySHA256 syncVerifySHA256: Bool) {
+        let title = "Sync: \(plan.sourceRoot.displayPath.split(separator: "/").last.map(String.init) ?? plan.sourceEndpoint.name)"
+        let direction: TransferDirection = .bridge(from: plan.sourceEndpoint.name, to: plan.targetEndpoint.name)
+        let job = TransferJob(
+            title: title,
+            direction: direction,
+            mode: .sync,
+            destinationDirectory: plan.targetRoot.localURL,
+            driveName: plan.targetEndpoint.name,
+            status: .preparing,
+            totalBytes: plan.totalBytesToTransfer,
+            totalFiles: plan.actionableCount,
+            verifySHA256: syncVerifySHA256,
+            currentFileName: "Starting smart sync..."
+        )
+
+        let control = TransferControl()
+        controls[job.id] = control
+        jobs.insert(job, at: 0)
+        showTransferQueue = true
+
+        let syncService = folderSyncService
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let report = try await syncService.executeSync(
+                    plan: plan,
+                    verifySHA256: syncVerifySHA256,
+                    control: control
+                ) { [weak self] snapshot in
+                    await MainActor.run {
+                        self?.applyProgress(snapshot, to: job.id)
+                    }
+                }
+
+                await MainActor.run {
+                    let completed = report.filesCopied + report.filesUpdated + report.filesDeleted
+                    if let idx = self.jobs.firstIndex(where: { $0.id == job.id }) {
+                        self.jobs[idx].filesVerified = report.filesVerifiedSHA256
+                    }
+                    self.markJobCompleted(jobID: job.id, filesCompleted: completed, filesSkipped: report.filesSkippedUnchanged)
+                    self.showToast(
+                        "Smart Sync Complete",
+                        subtitle: "\(report.filesCopied) copied, \(report.filesUpdated) updated, \(report.filesDeleted) deleted, \(report.filesSkippedUnchanged) unchanged",
+                        icon: "arrow.triangle.2.circlepath.circle.fill",
+                        style: .success
+                    )
+                }
+            } catch TransferError.cancelled, AndroidMTPError.cancelled, AndroidADBError.cancelled, IOSDeviceError.cancelled, WiFiLANError.cancelled {
+                await MainActor.run {
+                    self.markJobCancelled(jobID: job.id)
+                }
+            } catch {
+                await MainActor.run {
+                    self.markJobFailed(jobID: job.id, message: error.localizedDescription)
+                }
+            }
+        }
     }
 }

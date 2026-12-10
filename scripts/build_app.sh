@@ -232,9 +232,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>3.0.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -253,6 +253,12 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <string>UniBridge needs access to your Downloads folder when you browse or transfer Downloads files.</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>UniBridge needs access to your Documents folder when you browse or transfer Documents files.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>UniBridge uses the local network to discover paired devices, serve the Wi-Fi/QR web portal, and transfer files over LAN.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_unibridge._tcp</string>
+    </array>
 </dict>
 </plist>
 PLIST

@@ -133,6 +133,7 @@ private struct DeviceEndpointChip: View {
         case .pendrive: return .orange
         case .androidMTP, .androidADB: return .green
         case .iosMedia, .iosApp: return .indigo
+        case .wifiLAN: return .cyan
         }
     }
 

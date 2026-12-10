@@ -28,8 +28,10 @@ struct UniBridgeApp: App {
             ContentView(state: appState)
                 .onAppear {
                     let cache = appState.previewCache
+                    let thumbCache = appState.thumbnailService
                     appDelegate.onWillTerminate = {
                         cache.clearCache()
+                        thumbCache.clearCache()
                     }
                 }
         }
@@ -107,6 +109,19 @@ struct UniBridgeApp: App {
                     appState.refreshAll()
                 }
                 .keyboardShortcut("r", modifiers: .command)
+
+                Button("Wi-Fi / LAN & QR Pairing...") {
+                    appState.showWiFiPairingSheet = true
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+
+                Button("Smart Incremental Folder Sync...") {
+                    appState.showFolderSyncSheet = true
+                }
+                .keyboardShortcut("y", modifiers: [.command, .shift])
+
+                Toggle("SHA-256 Transfer Verification", isOn: $appState.verifySHA256)
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
 
                 Button("Swap Left & Right Panes") {
                     appState.swapPanes()

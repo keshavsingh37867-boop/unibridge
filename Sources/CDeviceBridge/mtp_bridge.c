@@ -452,6 +452,53 @@ int pt_mtp_upload_file(
     return 0;
 }
 
+int pt_mtp_get_thumbnail(
+    void *handle,
+    uint32_t object_id,
+    uint8_t **out_data,
+    uint32_t *out_size
+) {
+    if (out_data) *out_data = NULL;
+    if (out_size) *out_size = 0;
+    if (!handle || object_id == 0) return -1;
+
+    LIBMTP_mtpdevice_t *device = (LIBMTP_mtpdevice_t *)handle;
+    unsigned char *raw = NULL;
+    unsigned int sz = 0;
+    int rc = LIBMTP_Get_Thumbnail(device, object_id, &raw, &sz);
+    if (rc == 0 && raw != NULL && sz > 0) {
+        if (out_data) *out_data = (uint8_t *)raw;
+        else free(raw);
+        if (out_size) *out_size = (uint32_t)sz;
+        return 0;
+    }
+    if (raw) free(raw);
+
+    // Fallback: check RepresentativeSample if thumbnail was empty.
+    LIBMTP_filesampledata_t *sample = LIBMTP_new_filesampledata_t();
+    if (sample) {
+        if (LIBMTP_Get_Representative_Sample(device, object_id, sample) == 0 && sample->data && sample->size > 0) {
+            uint8_t *copy = (uint8_t *)malloc(sample->size);
+            if (copy) {
+                memcpy(copy, sample->data, sample->size);
+                if (out_data) *out_data = copy;
+                else free(copy);
+                if (out_size) *out_size = (uint32_t)sample->size;
+                LIBMTP_destroy_filesampledata_t(sample);
+                return 0;
+            }
+        }
+        LIBMTP_destroy_filesampledata_t(sample);
+    }
+
+    LIBMTP_Clear_Errorstack(device);
+    return -1;
+}
+
+void pt_free_bytes(uint8_t *bytes) {
+    free(bytes);
+}
+
 void pt_free_string(char *str) {
     free(str);
 }

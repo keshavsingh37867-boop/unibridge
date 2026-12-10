@@ -94,6 +94,15 @@ int pt_mtp_upload_file(
     char **out_error
 );
 
+int pt_mtp_get_thumbnail(
+    void *handle,
+    uint32_t object_id,
+    uint8_t **out_data,
+    uint32_t *out_size
+);
+
+void pt_free_bytes(uint8_t *bytes);
+
 // MARK: - iOS (libimobiledevice AFC + House Arrest)
 
 typedef struct {
