@@ -58,7 +58,7 @@ public sealed class WiFiLANClient : IDisposable
             ["sort"] = sortBy switch
             {
                 SortField.Size => "size",
-                SortField.ModifiedDate => "date",
+                SortField.DateModified => "date",
                 SortField.Kind => "kind",
                 _ => "name"
             },
